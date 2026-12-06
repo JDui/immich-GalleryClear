@@ -2,6 +2,10 @@
 
 当前阶段：P0 设计基线、只读实机探测与可测试交互策略。不是完整可安装客户端。后续在本分支独立实现，保持原 Web/Docker 版文件不变。
 
+## 编译与部署
+
+先阅读 [KV 5.13.6 交叉编译与安装指南](BUILD_KV.md)。该指南固定 kindlepw2 工具链、旧内核兼容性验证、现有 C99 策略的交叉编译 Smoke ZIP、FBInk 及最终发布结构；完整 Rust/C 客户端尚待实现。以实机日志作为兼容性依据，不使用 kindlehf 或默认最新版 GNU Rust target 冒充可运行产物。
+
 ## 目标设备
 Kindle Voyage（KV / Voyage，用户简称 VK），固件 5.13.6，WinterBreak2，Root 和 Scriptlet 已由实机日志证实。1072×1448 竖屏。约 512 MB RAM。直接访问局域网 Immich，零新增服务。优先 Rust 原生客户端 + FBInk；实际 ABI、旧内核、工具链及输入映射须通过 probe 确认。core/policy.h 是可移植 C99 参考交互核心，不锁死最终运行时语言。
 

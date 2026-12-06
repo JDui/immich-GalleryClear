@@ -4,6 +4,17 @@
 
 本工具不会硬删除原始文件。“删除”动作调用的是 Immich 的移入回收站接口，最终是否永久删除由 Immich 自身的回收站策略决定。
 
+
+## Kindle Voyage / Ink 分支
+
+本分支新增面向已越狱 Kindle Voyage（KV，5.13.6）的独立原生单图清理客户端开发目录。直接访问本地 Immich，无需额外 Docker 服务；当前为 P0，尚无正式可安装应用。
+
+- [KV 交叉编译、Smoke 测试、打包与实机安装指南](ink/BUILD_KV.md)
+- [Ink 交互与锁屏规范](ink/README.md)
+- [Codex 开发约束](ink/AGENTS.md)
+
+以下浏览器/Docker 说明仍适用于原有 Web 版。
+
 ## 功能特性
 
 - 随机抽取 Immich 图片，默认展示 6 张，可在页面中切换 3 / 4 / 6 / 9 / 12 / 25 或自定义数量。
