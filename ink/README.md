@@ -1,10 +1,10 @@
 # Immich GalleryClear Ink — Kindle Voyage 专用单图客户端
 
-当前阶段：P0 设计基线、只读实机探测与可测试交互策略。不是完整可安装客户端。后续在本分支独立实现，保持原 Web/Docker 版文件不变。
+本分支包含 KV 原生客户端的初版实现。安装、操作和当前支持范围见 [客户端使用说明](client/USAGE.md)。
 
 ## 编译与部署
 
-先阅读 [KV 5.13.6 交叉编译与安装指南](BUILD_KV.md)。该指南固定 kindlepw2 工具链、旧内核兼容性验证、现有 C99 策略的交叉编译 Smoke ZIP、FBInk 及最终发布结构；完整 Rust/C 客户端尚待实现。以实机日志作为兼容性依据，不使用 kindlehf 或默认最新版 GNU Rust target 冒充可运行产物。
+先阅读 [KV 5.13.6 交叉编译与安装指南](BUILD_KV.md)。初版使用独立打包的 LuaJIT、FBInk 和图像解码库，交互策略使用 kindlepw2 交叉编译的 C99 模块。显示、触控、休眠和恢复仍以实机结果验收。
 
 ## 目标设备
 Kindle Voyage（KV / Voyage，用户简称 VK），固件 5.13.6，WinterBreak2，Root 和 Scriptlet 已由实机日志证实。1072×1448 竖屏。约 512 MB RAM。直接访问局域网 Immich，零新增服务。优先 Rust 原生客户端 + FBInk；实际 ABI、旧内核、工具链及输入映射须通过 probe 确认。core/policy.h 是可移植 C99 参考交互核心，不锁死最终运行时语言。

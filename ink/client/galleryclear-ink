@@ -1,0 +1,120 @@
+#!/bin/sh
+set -u
+
+ROOT=/mnt/us/galleryclear-ink
+LOCK=/var/tmp/galleryclear-ink.running
+mkdir -p "$ROOT/logs" "$ROOT/data" || exit 1
+LOG="$ROOT/logs/runtime.log"
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 262144 ]; then
+    mv -f "$LOG" "$LOG.1"
+fi
+exec >> "$LOG" 2>&1
+date
+
+case "$(uname -m)" in
+    armv7l) ;;
+    *) echo 'This package requires a 32-bit ARM Kindle Voyage'; exit 1 ;;
+esac
+
+if [ ! -f "$ROOT/config.conf" ]; then
+    cp "$ROOT/config.example.conf" "$ROOT/config.conf" || exit 1
+fi
+[ -x "$ROOT/bin/luajit" ] && [ -r "$ROOT/lib/libgallery-native.so" ] || {
+    echo 'Missing GalleryClear native runtime'
+    exit 1
+}
+
+umask 077
+if ! mkdir "$LOCK" 2>/dev/null; then
+    owner="$(cat "$LOCK/pid" 2>/dev/null)"
+    case "$owner" in
+        ''|*[!0-9]*) echo 'Another launcher is initializing'; exit 1 ;;
+    esac
+    if kill -0 "$owner" 2>/dev/null; then
+        echo 'GalleryClear is already running'; exit 1
+    fi
+    rm -f "$LOCK/pid"
+    rmdir "$LOCK" && mkdir "$LOCK" || exit 1
+fi
+echo "$$" > "$LOCK/pid"
+
+TEMP=
+PLAYER=
+EVENTS=
+AWESOME=
+PILLOW=no
+BLANKET=no
+FSR=no
+
+set_fsr() {
+    lipc-set-prop -i com.lab126.deviced fsrkeypadEnable "$1"
+    lipc-set-prop -i com.lab126.deviced fsrkeypadPrevEnable "$2"
+    lipc-set-prop -i com.lab126.deviced fsrkeypadNextEnable "$3"
+}
+
+cleanup() {
+    result=$?
+    trap - EXIT HUP INT TERM
+    if [ -n "$PLAYER" ]; then
+        kill "$PLAYER" 2>/dev/null
+        wait "$PLAYER" 2>/dev/null
+    fi
+    if [ -n "$EVENTS" ]; then
+        kill "$EVENTS" 2>/dev/null
+        wait "$EVENTS" 2>/dev/null
+    fi
+    if [ "$BLANKET" = yes ]; then lipc-set-prop com.lab126.blanket load screensaver; fi
+    if [ -n "$AWESOME" ]; then kill -CONT $AWESOME 2>/dev/null; fi
+    if [ "$PILLOW" = yes ]; then
+        lipc-set-prop com.lab126.pillow disableEnablePillow enable
+        lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home
+    fi
+    if [ "$FSR" = yes ]; then set_fsr "$FSR_ALL" "$FSR_PREV" "$FSR_NEXT"; fi
+    if [ -n "$TEMP" ]; then
+        rm -f "$TEMP/power.fifo" "$TEMP/result.json" "$TEMP/result.preview"
+        rmdir "$TEMP"
+    fi
+    rm -f "$LOCK/pid"
+    rmdir "$LOCK"
+    echo "GalleryClear exit_code=$result"
+    exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+TEMP="$(mktemp -d /var/tmp/galleryclear-ink.XXXXXX)" || exit 1
+mkfifo "$TEMP/power.fifo" || exit 1
+# Hold both FIFO ends open while the service subscribes and the client starts.
+exec 3<> "$TEMP/power.fifo"
+lipc-wait-event -m com.lab126.powerd '*' > "$TEMP/power.fifo" 3>&- &
+EVENTS=$!
+
+FSR_ALL="$(lipc-get-prop -i com.lab126.deviced fsrkeypadEnable)" || FSR_ALL=
+FSR_PREV="$(lipc-get-prop -i com.lab126.deviced fsrkeypadPrevEnable)" || FSR_PREV=
+FSR_NEXT="$(lipc-get-prop -i com.lab126.deviced fsrkeypadNextEnable)" || FSR_NEXT=
+
+AWESOME="$(pidof awesome)" || { echo 'Native window manager unavailable'; exit 1; }
+PILLOW=yes
+lipc-set-prop com.lab126.pillow disableEnablePillow disable || exit 1
+kill -STOP $AWESOME || exit 1
+if lipc-set-prop com.lab126.blanket unload screensaver; then
+    BLANKET=yes
+else
+    echo 'Custom lock screen unavailable; keeping the native screensaver'
+fi
+kill -0 "$EVENTS" || exit 1
+case "$FSR_ALL:$FSR_PREV:$FSR_NEXT" in
+    [01]:[01]:[01]) FSR=yes; set_fsr 1 1 1 ;;
+    *) echo 'PagePress properties unavailable; use touch controls' ;;
+esac
+
+GALLERY_ROOT="$ROOT" GALLERY_TEMP="$TEMP" GALLERY_CUSTOM_LOCK="$BLANKET" GALLERY_AWESOME_PIDS="$AWESOME" \
+    LD_LIBRARY_PATH="$ROOT/lib" LUA_PATH="$ROOT/client/?.lua;$ROOT/lib/?.lua" \
+    LUA_CPATH="$ROOT/lib/?.so" "$ROOT/bin/luajit" "$ROOT/client/gallery.lua" 3>&- &
+PLAYER=$!
+wait "$PLAYER"
+status=$?
+PLAYER=
+exit "$status"

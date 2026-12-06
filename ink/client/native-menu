@@ -1,0 +1,62 @@
+#!/bin/sh
+set -u
+
+case "${GALLERY_MENU_PARENT:-}:${GALLERY_AWESOME_PIDS:-}" in
+    :*|*:) exit 1 ;;
+esac
+
+parent=$GALLERY_MENU_PARENT
+awesome=$GALLERY_AWESOME_PIDS
+dialog=no
+native_blanket=no
+
+restore_gallery() {
+    result=$?
+    trap - EXIT HUP INT TERM
+    if kill -0 "$parent" 2>/dev/null; then
+        if [ "$dialog" = yes ]; then
+            lipc-set-prop com.lab126.pillow customDialog '{"name":"quick_actions","clientParams":{"show":false}}'
+        fi
+        if [ "$native_blanket" = yes ]; then
+            lipc-set-prop com.lab126.blanket unload screensaver
+        fi
+        lipc-set-prop com.lab126.pillow disableEnablePillow disable
+        kill -STOP $awesome 2>/dev/null
+    fi
+    exit "$result"
+}
+trap restore_gallery EXIT
+trap 'exit 1' HUP INT TERM
+
+kill -CONT $awesome || exit 1
+lipc-set-prop com.lab126.pillow disableEnablePillow enable || exit 1
+if [ "${GALLERY_CUSTOM_LOCK:-no}" = yes ] && lipc-set-prop com.lab126.blanket load screensaver; then
+    native_blanket=yes
+fi
+base="$(lipc-get-prop -i com.lab126.winmgr activeDialogCount)" || exit 1
+case "$base" in ''|*[!0-9]*) exit 1 ;; esac
+lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId":"default_status_bar","function":"nativeBridge.showMe();"}' || :
+# On Voyage 5.13.6 the stock panel starts hidden. Its show handler also takes
+# the anchor and width from the caller.
+lipc-set-prop com.lab126.pillow customDialog '{"name":"quick_actions","clientParams":{"show":true,"position":{"x":0,"y":64},"width":1072}}' || exit 1
+dialog=yes
+
+opened=no
+ticks=0
+while kill -0 "$parent" 2>/dev/null && [ "$ticks" -lt 720 ]; do
+    current="$(lipc-get-prop -i com.lab126.winmgr activeDialogCount)" || exit 1
+    case "$current" in ''|*[!0-9]*) exit 1 ;; esac
+    if [ "$current" -gt "$base" ]; then
+        if [ "$opened" = no ]; then echo 'Native Quick Actions opened'; fi
+        opened=yes
+    elif [ "$opened" = yes ]; then
+        dialog=no
+        exit 0
+    elif [ "$ticks" -ge 16 ]; then
+        echo 'Native Quick Actions did not report an open dialog'
+        exit 1
+    fi
+    ticks=$((ticks + 1))
+    usleep 250000
+done
+exit 0
