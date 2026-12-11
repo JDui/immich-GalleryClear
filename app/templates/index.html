@@ -14,9 +14,13 @@
   </div>
   <div class="page">
     <header class="top-bar glass-bar">
-      <h1>Immich 随机图库</h1>
+      <button id="btn-prev" class="primary small prev-button" disabled>返回上一轮</button>
+      <div class="round-stats">
+        <span>已看记录：<span id="seen-count">—</span></span>
+        <span>删除累计：<span id="deleted-total">—</span></span>
+        <span>收藏累计：<span id="favorited-total">—</span></span>
+      </div>
       <div class="top-actions">
-        <button id="btn-prev" class="primary small prev-button" disabled>返回上一轮</button>
         <button id="btn-refresh" class="secondary small subtle">重新抽一组</button>
         <details id="tools-menu" class="tools-menu">
           <summary class="menu-toggle">更多</summary>
@@ -38,7 +42,7 @@
     </section>
 
     <section class="bottom-controls glass-bar">
-      <div class="action-row">
+      <div class="round-filters">
         <div class="count-control">
           <select id="grid-preset" class="secondary" aria-label="每轮图片数量">
             <option value="1">1 张</option>
@@ -61,13 +65,9 @@
           <option value="exclude-prescreen" selected>排除预筛相册</option>
           <option value="exclude-albums">排除相册照片</option>
         </select>
-        <button id="btn-next" class="primary">下一轮（执行标记）</button>
       </div>
-      <div id="status-text">加载中…</div>
-      <details id="help-menu" class="help-menu">
-        <summary class="menu-toggle">操作提示</summary>
-        <div class="hint glass-popover">数量和图片过滤在下一轮生效。点击图片切换删除 / 收藏 / 无标记。鼠标滚轮可放大预览（1.5x / 2x / 3x），触屏可双指缩放。</div>
-      </details>
+      <button id="btn-next" class="primary">下一轮（执行标记）</button>
+      <div id="status-text" role="status">加载中…</div>
     </section>
   </div>
 

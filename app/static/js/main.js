@@ -328,6 +328,13 @@ function updateStatus(text) {
   if (el) el.textContent = text;
 }
 
+function updateRoundStatus(data, info) {
+  document.getElementById("seen-count").textContent = data.seen_count ?? "—";
+  document.getElementById("deleted-total").textContent = data.deleted_total ?? 0;
+  document.getElementById("favorited-total").textContent = data.favorited_total ?? 0;
+  updateStatus(info.join(" · "));
+}
+
 
 function showMissingPlaceholder(card, label = "资源不可用") {
   if (card.querySelector(".missing-placeholder")) return;
@@ -803,8 +810,6 @@ async function loadRandom() {
     updatePrevButtonState(data);
     const info = [
       `返回 ${data.total_returned}/${data.requested}`,
-      `已看记录：${data.seen_count}`,
-      `删除累计：${data.deleted_total || 0}，收藏累计：${data.favorited_total || 0}`,
       `数量：${currentCount}`,
       `过滤：${filterModeLabel(currentFilter)}`,
     ];
@@ -812,7 +817,7 @@ async function loadRandom() {
       info.push(`页码：${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
     }
     if (data.message) info.push(data.message);
-    updateStatus(info.join(" · "));
+    updateRoundStatus(data, info);
     renderDebugRange(data);
   } catch (err) {
     restoreGrid();
@@ -836,8 +841,6 @@ async function refreshRound() {
     updatePrevButtonState(data);
     const info = [
       `返回 ${data.total_returned}/${data.requested}`,
-      `已看记录：${data.seen_count}`,
-      `删除累计：${data.deleted_total || 0}，收藏累计：${data.favorited_total || 0}`,
       `数量：${currentCount}`,
       `过滤：${filterModeLabel(currentFilter)}`,
     ];
@@ -845,7 +848,7 @@ async function refreshRound() {
       info.push(`页码：${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
     }
     if (data.message) info.push(data.message);
-    updateStatus(info.join(" · "));
+    updateRoundStatus(data, info);
     renderDebugRange(data);
   } catch (err) {
     restoreGrid();
@@ -901,15 +904,13 @@ async function nextStep() {
     updatePrevButtonState(data);
     const info = [
       `返回 ${data.total_returned}/${data.requested}`,
-      `已看记录：${data.seen_count}`,
-      `删除累计：${data.deleted_total || 0}，收藏累计：${data.favorited_total || 0}`,
       `过滤：${filterModeLabel(currentFilter)}`,
     ];
     if (data.pages_used) {
       info.push(`页码：${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
     }
     if (data.message) info.push(data.message);
-    updateStatus(info.join(" · "));
+    updateRoundStatus(data, info);
     if (data.failed_delete?.length) toast(`删除失败 ${data.failed_delete.length} 张`, "error");
     if (data.failed_album?.length) toast(`加入相册失败 ${data.failed_album.length} 张`, "error");
     if (data.action_job_id) {
@@ -960,12 +961,10 @@ async function loadPrevious() {
     finalDisabled = btnPrev.disabled;
     const info = [
       `返回 ${data.total_returned}/${data.requested}`,
-      `已看记录：${data.seen_count}`,
-      `删除累计：${data.deleted_total || 0}，收藏累计：${data.favorited_total || 0}`,
       `过滤：${filterModeLabel(currentFilter)}`,
     ];
     if (data.message) info.push(data.message);
-    updateStatus(info.join(" · "));
+    updateRoundStatus(data, info);
     renderDebugRange(data);
   } catch (err) {
     restoreGrid();
@@ -1129,18 +1128,18 @@ function toggleDebugPanel(show) {
   }
 }
 
-function closeMenu(menu) {
-  menu.open = false;
-  menu.querySelector("summary").focus({ preventScroll: true });
+function closeToolsMenu() {
+  toolsMenu.open = false;
+  toolsMenu.querySelector("summary").focus({ preventScroll: true });
 }
 
 document.getElementById("btn-refresh").addEventListener("click", refreshRound);
 document.getElementById("btn-reset").addEventListener("click", () => {
-  closeMenu(toolsMenu);
+  closeToolsMenu();
   resetSeen();
 });
 btnDebug.addEventListener("click", () => {
-  closeMenu(toolsMenu);
+  closeToolsMenu();
   toggleDebugPanel(true);
   btnDebugClose.focus({ preventScroll: true });
 });
@@ -1158,18 +1157,6 @@ document.getElementById("btn-next").addEventListener("click", nextStep);
 if (btnPrev) {
   btnPrev.addEventListener("click", loadPrevious);
 }
-
-function revealPrevButton() {
-  document.body.classList.add("prev-visible");
-}
-
-window.addEventListener("scroll", () => {
-  if (window.scrollY > 4) {
-    revealPrevButton();
-  }
-});
-window.addEventListener("wheel", revealPrevButton, { passive: true });
-window.addEventListener("touchmove", revealPrevButton, { passive: true });
 
 function applyGrid(count) {
   currentCount = count;
@@ -1206,23 +1193,18 @@ gridCustom.addEventListener("keydown", (event) => {
   }
 });
 
-const menus = [toolsMenu, document.getElementById("help-menu")];
-for (const menu of menus) {
-  menu.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && menu.open) {
-      event.preventDefault();
-      closeMenu(menu);
-    }
-  });
-}
+toolsMenu.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && toolsMenu.open) {
+    event.preventDefault();
+    closeToolsMenu();
+  }
+});
 
 document.addEventListener("pointerdown", (event) => {
   if (!gridCustom.hidden && !gridCustom.contains(event.target) && !gridPreset.contains(event.target)) {
     closeCustomCount();
   }
-  for (const menu of menus) {
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
-  }
+  if (toolsMenu.open && !toolsMenu.contains(event.target)) toolsMenu.open = false;
 });
 
 filterSelect.addEventListener("change", () => {
@@ -1236,7 +1218,7 @@ if (themeSelect) {
     applyTheme(themeSelect.value);
     updateBlurBackground();
     saveUiSettings();
-    closeMenu(toolsMenu);
+    closeToolsMenu();
   });
 }
 
