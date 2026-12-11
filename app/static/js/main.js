@@ -6,6 +6,11 @@ const btnDebug = document.getElementById("btn-debug");
 const btnDebugClose = document.getElementById("btn-debug-close");
 const btnDebugRefresh = document.getElementById("btn-debug-refresh");
 const toolsMenu = document.getElementById("tools-menu");
+const roundStats = document.getElementById("round-stats");
+const roundInfo = document.getElementById("round-info");
+const roundInfoPanel = document.getElementById("round-info-panel");
+const roundInfoLabel = document.getElementById("round-info-label");
+const statusText = document.getElementById("status-text");
 const gridPreset = document.getElementById("grid-preset");
 const gridCustomValue = document.getElementById("grid-custom-value");
 const gridCountInput = document.getElementById("grid-count");
@@ -323,9 +328,9 @@ function toast(message, type = "success", timeout = 2400) {
   setTimeout(() => div.remove(), timeout);
 }
 
-function updateStatus(text) {
-  const el = document.getElementById("status-text");
-  if (el) el.textContent = text;
+function updateStatus(text, compactLabel = "统计") {
+  statusText.textContent = text;
+  roundInfoLabel.textContent = compactLabel;
 }
 
 function updateRoundStatus(data, info) {
@@ -797,7 +802,7 @@ async function saveUiSettings() {
 }
 
 async function loadRandom() {
-  updateStatus("加载中...");
+  updateStatus("加载中...", "加载中");
   const wipePromise = wipeOutGrid();
   try {
     const data = await fetchJSON(
@@ -821,13 +826,13 @@ async function loadRandom() {
     renderDebugRange(data);
   } catch (err) {
     restoreGrid();
-    updateStatus("加载失败");
+    updateStatus("加载失败", "失败");
     toast(`加载失败：${err.message}`, "error");
   }
 }
 
 async function refreshRound() {
-  updateStatus("放弃本轮并重新抽取...");
+  updateStatus("放弃本轮并重新抽取...", "抽取中");
   const wipePromise = wipeOutGrid();
   try {
     const data = await fetchJSON(
@@ -852,7 +857,7 @@ async function refreshRound() {
     renderDebugRange(data);
   } catch (err) {
     restoreGrid();
-    updateStatus("刷新失败");
+    updateStatus("刷新失败", "失败");
     toast(`刷新失败：${err.message}`, "error");
   }
 }
@@ -943,7 +948,7 @@ async function watchActionJob(jobId) {
 async function loadPrevious() {
   if (!btnPrev || btnPrev.disabled) return;
   await rememberForwardRound();
-  updateStatus("加载上一轮...");
+  updateStatus("加载上一轮...", "加载中");
   const wipePromise = wipeOutGrid();
   const ripplePromise = triggerRippleSequence(btnPrev);
   document.body.classList.add("frame-active");
@@ -968,6 +973,7 @@ async function loadPrevious() {
     renderDebugRange(data);
   } catch (err) {
     restoreGrid();
+    updateStatus("返回上一轮失败", "失败");
     toast(`返回上一轮失败：${err.message}`, "error");
   } finally {
     endLoading(btnPrev, startTime, ripplePromise, finalDisabled);
@@ -1128,18 +1134,18 @@ function toggleDebugPanel(show) {
   }
 }
 
-function closeToolsMenu() {
-  toolsMenu.open = false;
-  toolsMenu.querySelector("summary").focus({ preventScroll: true });
+function closeMenu(menu) {
+  menu.open = false;
+  menu.querySelector("summary").focus({ preventScroll: true });
 }
 
 document.getElementById("btn-refresh").addEventListener("click", refreshRound);
 document.getElementById("btn-reset").addEventListener("click", () => {
-  closeToolsMenu();
+  closeMenu(toolsMenu);
   resetSeen();
 });
 btnDebug.addEventListener("click", () => {
-  closeToolsMenu();
+  closeMenu(toolsMenu);
   toggleDebugPanel(true);
   btnDebugClose.focus({ preventScroll: true });
 });
@@ -1193,18 +1199,23 @@ gridCustom.addEventListener("keydown", (event) => {
   }
 });
 
-toolsMenu.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && toolsMenu.open) {
-    event.preventDefault();
-    closeToolsMenu();
-  }
-});
+const menus = [roundInfo, toolsMenu];
+for (const menu of menus) {
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && menu.open) {
+      event.preventDefault();
+      closeMenu(menu);
+    }
+  });
+}
 
 document.addEventListener("pointerdown", (event) => {
   if (!gridCustom.hidden && !gridCustom.contains(event.target) && !gridPreset.contains(event.target)) {
     closeCustomCount();
   }
-  if (toolsMenu.open && !toolsMenu.contains(event.target)) toolsMenu.open = false;
+  for (const menu of menus) {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  }
 });
 
 filterSelect.addEventListener("change", () => {
@@ -1218,8 +1229,27 @@ if (themeSelect) {
     applyTheme(themeSelect.value);
     updateBlurBackground();
     saveUiSettings();
-    closeToolsMenu();
+    closeMenu(toolsMenu);
   });
+}
+
+const bottomControls = statusText.parentElement;
+const compactToolbar = window.matchMedia("(max-width: 680px), (pointer: coarse) and (max-height: 500px)");
+
+function syncToolbarLayout({ matches: compact }) {
+  if (compact) {
+    roundInfoPanel.append(roundStats, statusText);
+  } else {
+    roundInfo.open = false;
+    roundInfo.before(roundStats);
+    bottomControls.append(statusText);
+  }
+
+  for (const option of filterSelect.options) {
+    if (option.dataset.compactLabel) {
+      option.label = compact ? option.dataset.compactLabel : option.textContent;
+    }
+  }
 }
 
 function renderDebugRange(data) {
@@ -1229,6 +1259,8 @@ function renderDebugRange(data) {
   dbgRange.textContent = `页码: ${pages} / ${total}`;
 }
 
+compactToolbar.addEventListener("change", syncToolbarLayout);
+syncToolbarLayout(compactToolbar);
 applyGridLayout();
 syncGridPresetUI();
 filterSelect.value = currentFilter;

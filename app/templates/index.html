@@ -15,13 +15,20 @@
   <div class="page">
     <header class="top-bar glass-bar">
       <button id="btn-prev" class="primary small prev-button" disabled>返回上一轮</button>
-      <div class="round-stats">
+      <div id="round-stats" class="round-stats">
         <span>已看记录：<span id="seen-count">—</span></span>
         <span>删除累计：<span id="deleted-total">—</span></span>
         <span>收藏累计：<span id="favorited-total">—</span></span>
       </div>
+      <details id="round-info" class="round-info">
+        <summary class="menu-toggle"><span id="round-info-label">统计</span></summary>
+        <div id="round-info-panel" class="round-info-panel glass-popover"></div>
+      </details>
       <div class="top-actions">
-        <button id="btn-refresh" class="secondary small subtle">重新抽一组</button>
+        <button id="btn-refresh" class="secondary small subtle" aria-label="重新抽一组">
+          <span class="refresh-label">重新抽一组</span>
+          <span class="compact-refresh-label">抽一组</span>
+        </button>
         <details id="tools-menu" class="tools-menu">
           <summary class="menu-toggle">更多</summary>
           <div class="tools-panel glass-popover">
@@ -62,8 +69,8 @@
         </div>
         <select id="filter-mode" class="secondary" aria-label="图片过滤方式">
           <option value="all">所有图片</option>
-          <option value="exclude-prescreen" selected>排除预筛相册</option>
-          <option value="exclude-albums">排除相册照片</option>
+          <option value="exclude-prescreen" data-compact-label="排除预筛" selected>排除预筛相册</option>
+          <option value="exclude-albums" data-compact-label="排除相册">排除相册照片</option>
         </select>
       </div>
       <button id="btn-next" class="primary">下一轮（执行标记）</button>
