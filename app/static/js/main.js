@@ -330,6 +330,7 @@ function toast(message, type = "success", timeout = 2400) {
 
 function updateStatus(text, compactLabel = "统计") {
   statusText.textContent = text;
+  statusText.title = text;
   roundInfoLabel.textContent = compactLabel;
 }
 
@@ -1234,7 +1235,7 @@ if (themeSelect) {
 }
 
 const bottomControls = statusText.parentElement;
-const compactToolbar = window.matchMedia("(max-width: 680px), (pointer: coarse) and (max-height: 500px)");
+const compactToolbar = window.matchMedia("(max-width: 900px), (pointer: coarse) and (max-height: 500px)");
 
 function syncToolbarLayout({ matches: compact }) {
   if (compact) {

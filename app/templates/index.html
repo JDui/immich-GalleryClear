@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Immich 随机图库</title>
-  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ app_version }}">
 </head>
 <body>
 
@@ -127,6 +127,6 @@
       dbPath: "{{ db_path }}"
     };
   </script>
-  <script src="/static/js/main.js"></script>
+  <script src="/static/js/main.js?v={{ app_version }}"></script>
 </body>
 </html>
