@@ -783,6 +783,7 @@ async def index(request: Request) -> HTMLResponse:
         {
             "request": request,
             "grid_count": count,
+            "max_grid_count": MAX_GRID_COUNT,
             "filter_mode": filter_mode,
             "theme": theme,
             "debug_mode": DEBUG_MODE,

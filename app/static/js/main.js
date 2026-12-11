@@ -5,9 +5,10 @@ const debugPanel = document.getElementById("debug-panel");
 const btnDebug = document.getElementById("btn-debug");
 const btnDebugClose = document.getElementById("btn-debug-close");
 const btnDebugRefresh = document.getElementById("btn-debug-refresh");
+const toolsMenu = document.getElementById("tools-menu");
 const gridPreset = document.getElementById("grid-preset");
+const gridCustomValue = document.getElementById("grid-custom-value");
 const gridCountInput = document.getElementById("grid-count");
-const gridApplyBtn = document.getElementById("grid-apply");
 const gridCustom = document.getElementById("grid-custom");
 const themeSelect = document.getElementById("theme-select");
 const filterSelect = document.getElementById("filter-mode");
@@ -188,15 +189,21 @@ function filterModeLabel(mode) {
 
 const themeOptions = ["rainbow", "gradient", "blur"];
 
-function setCustomCountVisible(show) {
-  if (!gridCustom) return;
-  gridCustom.classList.toggle("hidden", !show);
+function syncGridPresetUI() {
+  const count = String(currentCount);
+  const hasPreset = [...gridPreset.options].some(
+    (option) => option !== gridCustomValue && option.value === count
+  );
+  gridCustomValue.hidden = hasPreset;
+  gridCustomValue.disabled = hasPreset;
+  gridCustomValue.value = hasPreset ? "" : count;
+  gridCustomValue.textContent = `${count} 张`;
+  if (gridCustom.hidden) gridPreset.value = count;
 }
 
-function syncGridPresetUI() {
-  if (!gridPreset) return;
-  const isCustom = gridPreset.value === "custom";
-  setCustomCountVisible(isCustom);
+function closeCustomCount() {
+  gridCustom.hidden = true;
+  syncGridPresetUI();
 }
 
 function updateBlurBackground(list = assets) {
@@ -437,13 +444,6 @@ function applyRoundSettings(data) {
   if (data?.round_count) {
     currentCount = Number(data.round_count) || currentCount;
     applyGridLayout();
-    if (gridCountInput) gridCountInput.value = currentCount;
-    const presetValue = String(currentCount);
-    if ([...gridPreset.options].some((o) => o.value === presetValue)) {
-      gridPreset.value = presetValue;
-    } else {
-      gridPreset.value = "custom";
-    }
     syncGridPresetUI();
   }
   if (data?.round_filter) {
@@ -1129,10 +1129,25 @@ function toggleDebugPanel(show) {
   }
 }
 
+function closeMenu(menu) {
+  menu.open = false;
+  menu.querySelector("summary").focus({ preventScroll: true });
+}
+
 document.getElementById("btn-refresh").addEventListener("click", refreshRound);
-document.getElementById("btn-reset").addEventListener("click", resetSeen);
-btnDebug.addEventListener("click", () => toggleDebugPanel(true));
-btnDebugClose.addEventListener("click", () => toggleDebugPanel(false));
+document.getElementById("btn-reset").addEventListener("click", () => {
+  closeMenu(toolsMenu);
+  resetSeen();
+});
+btnDebug.addEventListener("click", () => {
+  closeMenu(toolsMenu);
+  toggleDebugPanel(true);
+  btnDebugClose.focus({ preventScroll: true });
+});
+btnDebugClose.addEventListener("click", () => {
+  toggleDebugPanel(false);
+  toolsMenu.querySelector("summary").focus({ preventScroll: true });
+});
 btnDebugRefresh.addEventListener("click", () => {
   loadDebugStatus();
   loadDebugLogs();
@@ -1158,29 +1173,56 @@ window.addEventListener("touchmove", revealPrevButton, { passive: true });
 
 function applyGrid(count) {
   currentCount = count;
+  syncGridPresetUI();
   applyGridLayout();
   toast(`已设置数量 ${count}，将在下一轮生效`);
   saveUiSettings();
 }
 
 gridPreset.addEventListener("change", () => {
-  const val = gridPreset.value;
-  syncGridPresetUI();
-  if (val === "custom") {
+  if (gridPreset.value === "custom") {
+    gridCountInput.value = currentCount;
+    gridCustom.hidden = false;
+    gridCountInput.focus({ preventScroll: true });
+    gridCountInput.select();
     return;
   }
-  const count = parseInt(val, 10);
-  if (!count) return;
-  applyGrid(count);
+  gridCustom.hidden = true;
+  applyGrid(Number(gridPreset.value));
 });
 
-gridApplyBtn.addEventListener("click", () => {
-  const count = parseInt((gridCountInput && gridCountInput.value) || "0", 10);
-  if (!count || count <= 0) {
-    toast("请输入有效的数量", "error");
-    return;
+gridCustom.addEventListener("submit", (event) => {
+  event.preventDefault();
+  gridCustom.hidden = true;
+  applyGrid(gridCountInput.valueAsNumber);
+  gridPreset.focus({ preventScroll: true });
+});
+
+gridCustom.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeCustomCount();
+    gridPreset.focus({ preventScroll: true });
   }
-  applyGrid(count);
+});
+
+const menus = [toolsMenu, document.getElementById("help-menu")];
+for (const menu of menus) {
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && menu.open) {
+      event.preventDefault();
+      closeMenu(menu);
+    }
+  });
+}
+
+document.addEventListener("pointerdown", (event) => {
+  if (!gridCustom.hidden && !gridCustom.contains(event.target) && !gridPreset.contains(event.target)) {
+    closeCustomCount();
+  }
+  for (const menu of menus) {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  }
 });
 
 filterSelect.addEventListener("change", () => {
@@ -1194,6 +1236,7 @@ if (themeSelect) {
     applyTheme(themeSelect.value);
     updateBlurBackground();
     saveUiSettings();
+    closeMenu(toolsMenu);
   });
 }
 
@@ -1205,13 +1248,6 @@ function renderDebugRange(data) {
 }
 
 applyGridLayout();
-if (gridCountInput) gridCountInput.value = currentCount;
-const presetValue = String(currentCount);
-if ([...gridPreset.options].some((o) => o.value === presetValue)) {
-  gridPreset.value = presetValue;
-} else {
-  gridPreset.value = "custom";
-}
 syncGridPresetUI();
 filterSelect.value = currentFilter;
 applyTheme(currentTheme);

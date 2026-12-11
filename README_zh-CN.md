@@ -6,7 +6,7 @@
 
 ## 功能特性
 
-- 随机抽取 Immich 图片，默认展示 6 张，可在页面中切换 3 / 4 / 6 / 9 / 12 / 25 或自定义数量。
+- 随机抽取 Immich 图片，默认展示 6 张，可在页面中切换 1 / 3 / 4 / 6 / 9 / 12 / 25 张或自定义数量。
 - 每轮先等概率随机一个页码，再在该页内随机选图；仅当单页候选不足时才继续扫描其他随机页，全部候选页都不足时才使用已看图片补位。
 - 点击图片循环切换标记：待删除 -> 收藏到相册 -> 无标记。
 - 点击“下一轮（执行标记）”后，待删除图片会移入 Immich 回收站，收藏图片会加入 `iCCollection` 相册。
@@ -34,7 +34,7 @@ version: "3.8"
 
 services:
   immich-random-cleaner:
-    image: immich-random-cleaner:0.7.32
+    image: immich-random-cleaner:0.7.33
     container_name: immich-random-cleaner
     restart: unless-stopped
     ports:
@@ -68,19 +68,19 @@ http://你的服务器IP:8787/
 ## 使用本仓库构建镜像
 
 ```bash
-docker build -t immich-random-cleaner:0.7.32 .
+docker build -t immich-random-cleaner:0.7.33 .
 ```
 
 如需导出镜像到其他机器：
 
 ```bash
-docker save immich-random-cleaner:0.7.32 -o immich-random-cleaner-0.7.32.tar
+docker save immich-random-cleaner:0.7.33 -o immich-random-cleaner-0.7.33.tar
 ```
 
 导入：
 
 ```bash
-docker load -i immich-random-cleaner-0.7.32.tar
+docker load -i immich-random-cleaner-0.7.33.tar
 ```
 
 本仓库也提供了示例文件 [docker-compose.example.jks.yml](./docker-compose.example.jks.yml)，可直接复制后修改。
@@ -133,7 +133,7 @@ volumes:
   - "./data:/app/data"
 ```
 
-容器内进程使用非 root 用户运行。若使用宿主机绝对路径挂载，请确保该目录对容器内用户可写。数据库异常时可打开页面右上角 `Debug`，查看“数据库文件”状态并点击“修复数据库”。
+容器内进程使用非 root 用户运行。若使用宿主机绝对路径挂载，请确保该目录对容器内用户可写。数据库异常时可打开右上角「更多」中的「调试」，查看「数据库文件」状态并点击「修复数据库」。
 
 如果 `DB_PATH` 不可写且 `ALLOW_DB_FALLBACK=true`，程序会回退到 `/tmp/random_cleaner.db` 保持可用，但容器重建后这部分数据可能丢失。
 
@@ -157,7 +157,7 @@ volumes:
 
 **缩略图或 GIF 打不开**
 
-打开 `Debug` 查看最近 API 调用日志，确认 Immich 的缩略图、原图下载接口是否可访问。
+打开右上角「更多」中的「调试」查看最近 API 调用日志，确认 Immich 的缩略图、原图下载接口是否可访问。
 
 **误点删除怎么办**
 
