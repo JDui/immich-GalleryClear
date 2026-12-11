@@ -2,8 +2,8 @@
 .gitignore
 .dockerignore
 
-__pycache__/
-*.py[cod]
+**/__pycache__/
+**/*.py[cod]
 
 .venv/
 venv/
