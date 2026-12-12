@@ -29,6 +29,14 @@ const context = vm.createContext({
 const timers = [];
 vm.runInContext(source.slice(0, source.indexOf('document.getElementById("btn-refresh").addEventListener')), context);
 
+assert.equal(context.mediaKind({ type: "IMAGE", fileName: "still.jpg" }), "photo");
+assert.equal(context.mediaKind({ type: "VIDEO" }), "video");
+assert.equal(context.mediaKind({ mimeType: "video/mp4" }), "video");
+assert.equal(context.mediaKind({ fileName: "MOVIE.MOV" }), "video");
+assert.equal(context.mediaKind({ type: "IMAGE", livePhotoVideoId: "clip" }), "live");
+assert.equal(context.mediaKind({ fileName: "animation.GIF" }), "gif");
+assert.equal(context.mediaKind({ mimeType: "image/gif" }), "gif");
+
 grid.clientWidth = 360;
 grid.clientHeight = 480;
 assert.equal(context.computeGridColumns(6), 2, "Portrait phones should fit six cards in two columns");

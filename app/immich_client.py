@@ -112,7 +112,8 @@ class ImmichClient:
             async with self._semaphore:
                 await self._throttle()
                 if stream:
-                    response = await client.stream(method, url, headers=headers, **kwargs)
+                    request = client.build_request(method, url, headers=headers, **kwargs)
+                    response = await client.send(request, stream=True)
                 else:
                     response = await client.request(method, url, headers=headers, **kwargs)
         except httpx.RequestError as exc:  # Network or DNS error
@@ -593,6 +594,20 @@ class ImmichClient:
                 assets, _ = await self.search_assets(page=1, size=take)
                 return assets
             raise
+
+    async def stream_video(self, asset_id: str, *, headers: Dict[str, str]) -> httpx.Response:
+        """Prefer Immich's browser playback rendition, including for Live Photos."""
+        headers = {**headers, "Accept": "video/*,*/*", "Accept-Encoding": "identity"}
+        response = await self._request(
+            "GET", f"/api/assets/{asset_id}/video/playback", stream=True, headers=headers
+        )
+        # Older servers may only expose the original. Preserve range errors (416).
+        if response.status_code in (404, 405, 501):
+            await response.aclose()
+            return await self._request(
+                "GET", f"/api/assets/{asset_id}/original", stream=True, headers=headers
+            )
+        return response
 
     async def stream_original(
         self, asset_id: str, *, headers: Optional[Dict[str, str]] = None

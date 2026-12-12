@@ -14,31 +14,44 @@
   </div>
   <div class="page">
     <header class="top-bar glass-bar">
-      <button id="btn-prev" class="primary small prev-button" disabled>返回上一轮</button>
+      <button id="btn-prev" class="prev-button" aria-label="返回上一轮" title="返回上一轮并尝试撤回标记" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+        上一轮
+      </button>
       <div id="round-stats" class="round-stats">
-        <span>已看记录：<span id="seen-count">—</span></span>
-        <span>删除累计：<span id="deleted-total">—</span></span>
-        <span>收藏累计：<span id="favorited-total">—</span></span>
+        <span>已看<span id="seen-count">—</span></span>
+        <span>已删除<span id="deleted-total">—</span></span>
+        <span>已收藏<span id="favorited-total">—</span></span>
       </div>
       <details id="round-info" class="round-info">
-        <summary class="menu-toggle"><span id="round-info-label">统计</span></summary>
+        <summary class="menu-toggle">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-6m7 6V5m7 14V9"/></svg>
+          <span id="round-info-label">统计</span>
+        </summary>
         <div id="round-info-panel" class="round-info-panel glass-popover"></div>
       </details>
       <div class="top-actions">
-        <button id="btn-refresh" class="secondary small subtle" aria-label="重新抽一组">
+        <button id="btn-refresh" aria-label="重新抽一组" title="放弃当前标记并重新抽一组">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 7M20 4v6h-6"/></svg>
           <span class="refresh-label">重新抽一组</span>
-          <span class="compact-refresh-label">抽一组</span>
         </button>
         <details id="tools-menu" class="tools-menu">
-          <summary class="menu-toggle">更多</summary>
+          <summary class="menu-toggle" aria-label="更多" title="更多">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M4 12h.01 M12 12h.01 M20 12h.01"/></svg>
+          </summary>
           <div class="tools-panel glass-popover">
             <select id="theme-select" class="secondary" aria-label="背景主题">
               <option value="rainbow">流动彩虹</option>
               <option value="gradient">纯色渐变</option>
               <option value="blur">模糊首图</option>
             </select>
-            <button id="btn-reset" class="secondary small subtle">重置已看记录</button>
             <button id="btn-debug" class="secondary small subtle">调试</button>
+            <button id="btn-reset" class="secondary small subtle">重置已看记录</button>
+            <div class="media-key">
+              <span data-kind="video"><i class="media-dot"></i>视频</span>
+              <span data-kind="live"><i class="media-dot"></i>实况</span>
+              <span data-kind="gif"><i class="media-dot"></i>GIF</span>
+            </div>
           </div>
         </details>
       </div>
@@ -51,7 +64,7 @@
     <section class="bottom-controls glass-bar">
       <div class="round-filters">
         <div class="count-control">
-          <select id="grid-preset" class="secondary" aria-label="每轮图片数量">
+          <select id="grid-preset" class="secondary" aria-label="每轮媒体数量">
             <option value="1">1 张</option>
             <option value="3">3 张</option>
             <option value="4">4 张</option>
@@ -63,17 +76,20 @@
             <option value="custom">自定义</option>
           </select>
           <form id="grid-custom" class="grid-custom glass-popover" hidden>
-            <input type="number" id="grid-count" min="1" max="{{ max_grid_count }}" step="1" required aria-label="自定义图片数量">
+            <input type="number" id="grid-count" min="1" max="{{ max_grid_count }}" step="1" required aria-label="自定义媒体数量">
             <button id="grid-apply" class="secondary small" type="submit">应用</button>
           </form>
         </div>
-        <select id="filter-mode" class="secondary" aria-label="图片过滤方式">
-          <option value="all">所有图片</option>
+        <select id="filter-mode" class="secondary" aria-label="媒体过滤方式">
+          <option value="all">全部媒体</option>
           <option value="exclude-prescreen" data-compact-label="排除预筛" selected>排除预筛相册</option>
-          <option value="exclude-albums" data-compact-label="排除相册">排除相册照片</option>
+          <option value="exclude-albums" data-compact-label="排除相册">排除相册媒体</option>
         </select>
       </div>
-      <button id="btn-next" class="primary">下一轮（执行标记）</button>
+      <button id="btn-next" class="primary" title="执行当前标记并进入下一轮">
+        <span>下一轮</span><span class="mark-action">执行标记</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+      </button>
       <div id="status-text" role="status">加载中…</div>
     </section>
   </div>

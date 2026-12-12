@@ -189,7 +189,7 @@ function restoreGrid() {
 function filterModeLabel(mode) {
   if (mode === "exclude-prescreen") return "预筛相册除外";
   if (mode === "exclude-albums") return "所有相册照片除外";
-  return "所有图片";
+  return "全部媒体";
 }
 
 const themeOptions = ["rainbow", "gradient", "blur"];
@@ -344,7 +344,7 @@ function updateRoundStatus(data, info) {
 
 function showMissingPlaceholder(card, label = "资源不可用") {
   if (card.querySelector(".missing-placeholder")) return;
-  const sands = card.querySelectorAll(".sand-placeholder, .gif-placeholder");
+  const sands = card.querySelectorAll(".sand-placeholder");
   sands.forEach(fadeOutSand);
   const placeholder = document.createElement("div");
   placeholder.className = "missing-placeholder";
@@ -386,7 +386,6 @@ function revealCardImage(card, img, placeholder) {
   // Cached images and GIFs must also have an initial transparent paint.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (!card.isConnected) return;
-    card.classList.remove("gif-loading");
     card.classList.add("img-loaded");
     fadeOutSand(placeholder);
   }));
@@ -413,6 +412,7 @@ function buildSnapshotAssets() {
     createdAt: item.createdAt,
     type: item.type,
     mimeType: item.mimeType,
+    livePhotoVideoId: item.livePhotoVideoId || null,
     isGif: Boolean(item.isGif),
     mark: markState[item.id] || "none",
   }));
@@ -471,30 +471,17 @@ function updatePrevButtonState(data) {
   prevAvailable = Boolean(data?.previous_available);
   const canPrev = prevAvailable && !isPreviousView;
   btnPrev.disabled = !canPrev;
-  btnPrev.classList.toggle("prev-enabled", canPrev);
 }
 
 function beginLoading(btn) {
   if (!btn) return;
   btn.disabled = true;
-  btn.classList.add("loading", "rainbow-on", "ring-anim");
-  const ringDuration = btn.classList.contains("prev-button") ? 375 : 1500;
-  setTimeout(() => btn.classList.remove("ring-anim"), ringDuration);
+  btn.setAttribute("aria-busy", "true");
 }
 
-function endLoading(btn, startTime, ripplePromise, finalDisabled = false) {
-  if (!btn) return;
-  const elapsed = Date.now() - startTime;
-  const minWait = Math.max(0, 300 - elapsed);
-  const waitScroll = waitForScrollTop(2000);
-  Promise.all([waitScroll, sleep(minWait), ripplePromise]).finally(() => {
-    document.body.classList.remove("frame-active");
-    btn.classList.add("loading-glow-fade");
-    setTimeout(() => {
-      btn.disabled = finalDisabled;
-      btn.classList.remove("loading", "loading-glow-fade", "rainbow-on");
-    }, 450);
-  });
+function endLoading(btn, finalDisabled = false) {
+  btn.disabled = finalDisabled;
+  btn.removeAttribute("aria-busy");
 }
 
 function attachPinchZoom(card, img) {
@@ -555,12 +542,120 @@ function attachPinchZoom(card, img) {
   }, true);
 }
 
+function mediaKind(item) {
+  const mime = (item.mimeType || "").toLowerCase().split(";")[0];
+  if (item.livePhotoVideoId) return "live";
+  if (item.type?.toUpperCase() === "VIDEO" || mime.startsWith("video/") ||
+      /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mts|m2ts|mpg|mpeg|wmv)$/i.test(item.fileName)) return "video";
+  if (item.isGif || mime === "image/gif" || /\.gif$/i.test(item.fileName)) return "gif";
+  return "photo";
+}
+
+const mediaLabels = { video: "视频", live: "实况照片", gif: "GIF" };
+const previews = new Map();
+
+function syncPreviews() {
+  previews.forEach((preview) => preview.sync());
+}
+
+function attachPreview(card, surface, item, kind) {
+  const isVideo = kind !== "gif";
+  const source = isVideo
+    ? "/video/" + encodeURIComponent(item.livePhotoVideoId || item.id)
+    : "/media/" + encodeURIComponent(item.id);
+  let visible = !previewObserver;
+  let hovering = false;
+  let player = null;
+  let retry = null;
+
+  function stop() {
+    retry?.remove();
+    retry = null;
+    surface.classList.remove("playing");
+    card.style.removeProperty("--play-ratio");
+    if (!player) return;
+    const old = player;
+    player = null;
+    if (isVideo) old.pause();
+    old.removeAttribute("src");
+    if (isVideo) old.load();
+    old.remove();
+  }
+
+  function start() {
+    const node = document.createElement(isVideo ? "video" : "img");
+    player = node;
+    node.className = "motion";
+    node.setAttribute("aria-hidden", "true");
+    node.addEventListener(isVideo ? "playing" : "load", () => {
+      if (player !== node) return;
+      const ratio = isVideo ? node.videoWidth / node.videoHeight : node.naturalWidth / node.naturalHeight;
+      if (Number.isFinite(ratio) && ratio > 0) card.style.setProperty("--play-ratio", ratio);
+      surface.classList.add("playing");
+      card.querySelector(".sand-placeholder")?.remove();
+    });
+    function failed() {
+      if (player !== node) return;
+      stop();
+      // A user gesture can unlock playback in restrictive mobile WebViews.
+      retry = document.createElement("button");
+      retry.className = "preview-retry";
+      retry.textContent = isVideo ? "播放" : "重试";
+      retry.setAttribute("aria-label", "重试播放" + mediaLabels[kind]);
+      retry.addEventListener("click", (event) => {
+        event.stopPropagation();
+        stop();
+        start();
+      });
+      card.appendChild(retry);
+    }
+    node.addEventListener("error", failed);
+    if (isVideo) {
+      node.defaultMuted = node.muted = true;
+      node.playsInline = node.loop = node.autoplay = true;
+      node.setAttribute("webkit-playsinline", "");
+      node.disablePictureInPicture = true;
+    }
+    surface.appendChild(node);
+    node.src = source;
+    if (isVideo) node.play().catch(failed);
+  }
+
+  function sync() {
+    if (!visible || document.hidden || !(touchPlayback.matches || hovering)) {
+      stop();
+    } else if (!player && !retry && card.isConnected) {
+      start();
+    }
+  }
+
+  card.addEventListener("pointerenter", (event) => {
+    hovering = event.pointerType !== "touch";
+    sync();
+  });
+  card.addEventListener("pointerleave", () => {
+    hovering = false;
+    sync();
+  });
+  previews.set(card, { stop, sync, setVisible(value) { visible = value; sync(); } });
+  previewObserver?.observe(card);
+  sync();
+}
+
+function syncNextAction() {
+  const marked = Object.values(markState).some((state) => state !== "none");
+  btnNext.classList.toggle("has-marks", marked);
+  btnNext.setAttribute("aria-label", marked ? "下一轮（执行标记）" : "下一轮");
+}
+
 function renderGrid(list) {
   gridEl.classList.add("round-leaving");
+  previewObserver?.disconnect();
+  previews.forEach((preview) => preview.stop());
+  previews.clear();
   gridEl.innerHTML = "";
   markState = {};
   updateBlurBackground(list);
-  const loadPromises = [];
 
   list.forEach((item) => {
     const initialMark = item.mark || "none";
@@ -571,10 +666,16 @@ function renderGrid(list) {
     applyWipeIn(card);
 
     const img = document.createElement("img");
-    const isGif =
-      Boolean(item.isGif) ||
-      ((item.mimeType || "").toLowerCase() === "image/gif") ||
-      ((item.fileName || "").toLowerCase().endsWith(".gif"));
+    const kind = mediaKind(item);
+    card.dataset.kind = kind;
+    if (kind !== "photo") {
+      const dot = document.createElement("span");
+      dot.className = "media-dot";
+      dot.title = mediaLabels[kind];
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", dot.title);
+      card.appendChild(dot);
+    }
     img.alt = item.fileName || item.id;
     img.decoding = "async";
 
@@ -586,7 +687,7 @@ function renderGrid(list) {
     badge.className = "badge hidden";
     card.appendChild(badge);
 
-    const sand = createSandPlaceholder(isGif ? "GIF 加载中" : "加载中");
+    const sand = createSandPlaceholder();
     card.appendChild(sand);
     requestAnimationFrame(() => {
       if (sand.isConnected && !sand.classList.contains("fade-out")) {
@@ -602,86 +703,26 @@ function renderGrid(list) {
       return;
     }
 
-    if (isGif) {
-      card.classList.add("gif-loading");
-      const placeholder = sand;
-      img.loading = "eager";
-      const loadPromise = new Promise((resolve) => {
-        const done = () => resolve(true);
-        const showImage = () => {
-          if (!card.isConnected) return done();
-          revealCardImage(card, img, placeholder);
-          done();
-        };
-        const fallbackToThumb = () => {
-          if (!card.isConnected) return done();
-          placeholder.textContent = "GIF 原图失败，尝试缩略图";
-          img.addEventListener(
-            "load",
-            () => {
-              showImage();
-            },
-            { once: true }
-          );
-          img.addEventListener(
-            "error",
-            () => {
-              if (!card.isConnected) return done();
-              showMissingPlaceholder(card);
-              card.classList.remove("gif-loading");
-              done();
-            },
-            { once: true }
-          );
-          img.src = `/thumb/${item.id}`;
-        };
-        img.addEventListener(
-          "load",
-          () => {
-            showImage();
-          },
-          { once: true }
-        );
-        img.addEventListener(
-          "error",
-          () => {
-            fallbackToThumb();
-          },
-          { once: true }
-        );
-        img.src = `/media/${item.id}`;
-      });
-      loadPromises.push(loadPromise);
-    } else {
-      img.loading = "eager";
-      const loadPromise = new Promise((resolve) => {
-        const done = () => resolve(true);
-        img.addEventListener(
-          "load",
-          () => {
-            if (!card.isConnected) return done();
-            revealCardImage(card, img, sand);
-            done();
-          },
-          { once: true }
-        );
-        img.addEventListener(
-          "error",
-          () => {
-            showMissingPlaceholder(card);
-            done();
-          },
-          { once: true }
-        );
-        img.src = `/thumb/${item.id}`;
-      });
-      loadPromises.push(loadPromise);
-    }
+    const surface = document.createElement("div");
+    surface.className = "media-surface";
+    surface.appendChild(img);
+    card.appendChild(surface);
+    img.className = "cover";
+    img.addEventListener("load", () => {
+      if (kind !== "photo" && img.naturalHeight) {
+        card.style.setProperty("--cover-ratio", img.naturalWidth / img.naturalHeight);
+      }
+      revealCardImage(card, img, sand);
+    }, { once: true });
+    img.addEventListener("error", () => {
+      if (card.isConnected) showMissingPlaceholder(card, "封面不可用");
+    }, { once: true });
+    img.src = "/thumb/" + encodeURIComponent(item.id);
 
     card.appendChild(meta);
     applyMarkVisual(card, badge, initialMark);
 
-    attachPinchZoom(card, img);
+    attachPinchZoom(card, surface);
     card.addEventListener("click", () => {
       const current = markState[item.id];
       let next = "delete";
@@ -689,6 +730,7 @@ function renderGrid(list) {
       else if (current === "album") next = "none";
       markState[item.id] = next;
       applyMarkVisual(card, badge, next);
+      syncNextAction();
     });
 
     card.addEventListener("wheel", (e) => {
@@ -705,14 +747,14 @@ function renderGrid(list) {
         card.dataset.originX = ox;
         card.dataset.originY = oy;
         card.style.transformOrigin = origin;
-        img.style.transformOrigin = origin;
+        surface.style.transformOrigin = origin;
       } else if (card.dataset.originX && card.dataset.originY) {
         const origin = `${card.dataset.originX}% ${card.dataset.originY}%`;
         card.style.transformOrigin = origin;
-        img.style.transformOrigin = origin;
+        surface.style.transformOrigin = origin;
       } else {
         card.style.transformOrigin = "50% 50%";
-        img.style.transformOrigin = "50% 50%";
+        surface.style.transformOrigin = "50% 50%";
       }
 
       if (e.deltaY < 0) {
@@ -744,7 +786,7 @@ function renderGrid(list) {
               ? `${card.dataset.originX}% ${card.dataset.originY}%`
               : "50% 50%";
           card.style.transformOrigin = origin;
-          img.style.transformOrigin = origin;
+          surface.style.transformOrigin = origin;
           card.dataset.scale = "1";
           card.classList.remove("zoomed-150", "zoomed-200", "zoomed-300");
 
@@ -753,7 +795,7 @@ function renderGrid(list) {
           }
           const handler = () => {
             card.style.transformOrigin = "50% 50%";
-            img.style.transformOrigin = "50% 50%";
+            surface.style.transformOrigin = "50% 50%";
             delete card.dataset.originX;
             delete card.dataset.originY;
             card.removeEventListener("transitionend", handler);
@@ -767,12 +809,13 @@ function renderGrid(list) {
     });
 
     gridEl.appendChild(card);
+    if (kind !== "photo") attachPreview(card, surface, item, kind);
   });
 
+  syncNextAction();
   applyGridLayout();
   gridEl.parentElement.scrollTop = 0;
   revealGrid();
-  return Promise.allSettled(loadPromises);
 }
 
 async function fetchJSON(url, options = {}) {
@@ -815,12 +858,11 @@ async function loadRandom() {
     renderGrid(assets);
     updatePrevButtonState(data);
     const info = [
-      `返回 ${data.total_returned}/${data.requested}`,
-      `数量：${currentCount}`,
-      `过滤：${filterModeLabel(currentFilter)}`,
+      `本轮 ${data.total_returned}/${data.requested}`,
+      filterModeLabel(currentFilter),
     ];
     if (data.pages_used) {
-      info.push(`页码：${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
+      info.push(`页码 ${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
     }
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);
@@ -846,12 +888,11 @@ async function refreshRound() {
     renderGrid(assets);
     updatePrevButtonState(data);
     const info = [
-      `返回 ${data.total_returned}/${data.requested}`,
-      `数量：${currentCount}`,
-      `过滤：${filterModeLabel(currentFilter)}`,
+      `本轮 ${data.total_returned}/${data.requested}`,
+      filterModeLabel(currentFilter),
     ];
     if (data.pages_used) {
-      info.push(`页码：${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
+      info.push(`页码 ${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
     }
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);
@@ -883,11 +924,8 @@ async function nextStep() {
   });
   const snapshotAssets = buildSnapshotAssets();
   const wipePromise = wipeOutGrid("special");
-  const ripplePromise = triggerRippleSequence(btnNext);
-  document.body.classList.add("frame-active");
   beginLoading(btnNext);
   scrollToTopAccelerate(900);
-  const startTime = Date.now();
   try {
     await wipePromise;
     const data = await fetchJSON("/api/next", {
@@ -909,11 +947,11 @@ async function nextStep() {
     renderGrid(assets);
     updatePrevButtonState(data);
     const info = [
-      `返回 ${data.total_returned}/${data.requested}`,
-      `过滤：${filterModeLabel(currentFilter)}`,
+      `本轮 ${data.total_returned}/${data.requested}`,
+      filterModeLabel(currentFilter),
     ];
     if (data.pages_used) {
-      info.push(`页码：${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
+      info.push(`页码 ${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
     }
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);
@@ -926,7 +964,7 @@ async function nextStep() {
     restoreGrid();
     toast(`操作失败：${err.message}`, "error");
   } finally {
-    endLoading(btnNext, startTime, ripplePromise, false);
+    endLoading(btnNext);
   }
 }
 
@@ -951,11 +989,8 @@ async function loadPrevious() {
   await rememberForwardRound();
   updateStatus("加载上一轮...", "加载中");
   const wipePromise = wipeOutGrid();
-  const ripplePromise = triggerRippleSequence(btnPrev);
-  document.body.classList.add("frame-active");
   beginLoading(btnPrev);
   scrollToTopAccelerate(900);
-  const startTime = Date.now();
   let finalDisabled = false;
   try {
     const data = await fetchJSON("/api/previous");
@@ -966,8 +1001,8 @@ async function loadPrevious() {
     updatePrevButtonState(data);
     finalDisabled = btnPrev.disabled;
     const info = [
-      `返回 ${data.total_returned}/${data.requested}`,
-      `过滤：${filterModeLabel(currentFilter)}`,
+      `本轮 ${data.total_returned}/${data.requested}`,
+      filterModeLabel(currentFilter),
     ];
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);
@@ -977,16 +1012,8 @@ async function loadPrevious() {
     updateStatus("返回上一轮失败", "失败");
     toast(`返回上一轮失败：${err.message}`, "error");
   } finally {
-    endLoading(btnPrev, startTime, ripplePromise, finalDisabled);
+    endLoading(btnPrev, finalDisabled);
   }
-}
-
-function triggerRippleOnce(sourceEl, duration = 1500, delay = 0) {
-  return Promise.resolve();
-}
-
-function triggerRippleSequence(sourceEl) {
-  return Promise.resolve();
 }
 
 function sleep(ms) {
@@ -1006,18 +1033,6 @@ function scrollToTopAccelerate(duration = 900) {
     if (t < 1) requestAnimationFrame(step);
   }
   requestAnimationFrame(step);
-}
-
-function waitForScrollTop(timeout = 1500) {
-  return new Promise((resolve) => {
-    const start = performance.now();
-    function check() {
-      if (window.scrollY <= 2) return resolve();
-      if (performance.now() - start > timeout) return resolve();
-      requestAnimationFrame(check);
-    }
-    check();
-  });
 }
 
 function renderDebugConfig() {
@@ -1221,7 +1236,7 @@ document.addEventListener("pointerdown", (event) => {
 
 filterSelect.addEventListener("change", () => {
   currentFilter = filterSelect.value;
-  toast(`已切换过滤：${filterModeLabel(currentFilter)}，将在下一轮生效`);
+  toast(`已切换${filterModeLabel(currentFilter)}，将在下一轮生效`);
   saveUiSettings();
 });
 
@@ -1233,6 +1248,16 @@ if (themeSelect) {
     closeMenu(toolsMenu);
   });
 }
+
+const touchPlayback = window.matchMedia("(hover: none), (pointer: coarse)");
+const previewObserver = typeof IntersectionObserver === "undefined" ? null :
+  new IntersectionObserver((entries) => {
+    for (const entry of entries) previews.get(entry.target)?.setVisible(entry.isIntersecting);
+  }, { root: gridEl.parentElement });
+touchPlayback.addEventListener("change", syncPreviews);
+document.addEventListener("visibilitychange", syncPreviews);
+window.addEventListener("pagehide", () => previews.forEach((preview) => preview.stop()));
+window.addEventListener("pageshow", syncPreviews);
 
 const bottomControls = statusText.parentElement;
 const compactToolbar = window.matchMedia("(max-width: 900px), (pointer: coarse) and (max-height: 500px)");
@@ -1270,7 +1295,7 @@ renderDebugConfig();
 window.addEventListener("resize", () => {
   applyGridLayout();
 });
-// Header wrapping and status messages can change the available gallery height.
+// Reflow cards when the available gallery height changes.
 if (typeof ResizeObserver !== "undefined") {
   new ResizeObserver(() => applyGridLayout()).observe(gridEl);
 }

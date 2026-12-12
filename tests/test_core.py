@@ -315,6 +315,54 @@ class BackgroundActionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job["error"], "offline")
 
 
+class MediaTests(unittest.IsolatedAsyncioTestCase):
+    def test_live_photo_preserves_both_ids_through_history(self):
+        photo = main.normalize_asset({**asset("still"), "livePhotoVideoId": "clip"})
+        photo.mark = "album"
+        snapshot = main.build_round_snapshot(1, "all", [photo])
+        restored, legacy = main.snapshot_assets_to_items(snapshot["assets"] + [{"id": "old"}])
+        self.assertEqual((restored.id, restored.livePhotoVideoId, restored.mark),
+                         ("still", "clip", "album"))
+        self.assertIsNone(legacy.livePhotoVideoId)
+
+    async def test_player_ranges_and_gif_are_streamed(self):
+        def upstream(request):
+            self.assertEqual(request.headers["x-api-key"], "test-key")
+            if request.url.path == "/api/assets/animation/original":
+                return httpx.Response(200, headers={"Content-Type": "image/gif"},
+                                      stream=httpx.ByteStream(b"GIF89a"))
+            self.assertEqual(request.url.path, "/api/assets/clip/video/playback")
+            if request.headers["range"] == "bytes=99-":
+                return httpx.Response(416, headers={"Content-Range": "bytes */6"},
+                                      stream=httpx.ByteStream(b""))
+            self.assertEqual(request.headers["range"], "bytes=2-4")
+            self.assertEqual(request.headers["if-range"], '"clip"')
+            return httpx.Response(
+                206, stream=httpx.ByteStream(b"cde"),
+                headers={"Content-Type": "video/mp4", "Content-Range": "bytes 2-4/6",
+                         "Content-Length": "3", "Accept-Ranges": "bytes"},
+            )
+
+        client = ImmichClient("http://immich.test", "test-key")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as mock:
+            client._client = mock
+            with patch.object(main, "immich_client", client):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+                ) as browser:
+                    video = await browser.get("/video/clip", headers={
+                        "Range": "bytes=2-4", "If-Range": '"clip"'
+                    })
+                    self.assertEqual((video.status_code, video.content), (206, b"cde"))
+                    self.assertEqual(video.headers["content-range"], "bytes 2-4/6")
+                    self.assertEqual(video.headers["content-type"], "video/mp4")
+                    invalid = await browser.get("/video/clip", headers={"Range": "bytes=99-"})
+                    self.assertEqual(invalid.status_code, 416)
+                    self.assertEqual(invalid.headers["content-range"], "bytes */6")
+                    gif = await browser.get("/media/animation")
+                    self.assertEqual(gif.content, b"GIF89a")
+
+
 class ClientConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_album_without_embedded_assets_falls_back_to_search(self):
         client = ImmichClient("http://immich.test", "test-key")

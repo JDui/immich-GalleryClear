@@ -1,4 +1,4 @@
-﻿import math
+import math
 import asyncio
 import os
 import random
@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 from typing import Dict, List, Optional, Set, Tuple
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -221,7 +222,7 @@ def clear_album_cache(name: str) -> None:
     seen_repo.clear_exhausted_pages("exclude-albums")
 
 
-app = FastAPI(title="Immich Random Cleaner", version="0.7.36", docs_url=None, redoc_url=None)
+app = FastAPI(title="Immich Random Cleaner", version="0.7.37", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 _operation_lock = asyncio.Lock()
@@ -284,14 +285,11 @@ def normalize_asset(item: dict) -> Optional[AssetItem]:
         or item.get("mimeType")
         or (item.get("exifInfo") or {}).get("mimeType")
     )
-    lower_name = (file_name or "").lower()
-    is_gif = False
-    if mime_type and "gif" in str(mime_type).lower():
-        is_gif = True
-    if lower_name.endswith(".gif"):
-        is_gif = True
-    if item.get("isAnimated") is True or item.get("isGif") is True:
-        is_gif = True
+    is_gif = (
+        str(mime_type or "").lower().split(";")[0] == "image/gif"
+        or (file_name or "").lower().endswith(".gif")
+        or item.get("isGif") is True
+    )
 
     return AssetItem(
         id=str(asset_id),
@@ -299,6 +297,7 @@ def normalize_asset(item: dict) -> Optional[AssetItem]:
         createdAt=item.get("createdAt") or item.get("updatedAt"),
         type=item.get("type"),
         mimeType=mime_type,
+        livePhotoVideoId=item.get("livePhotoVideoId") or None,
         isGif=is_gif,
     )
 
@@ -320,6 +319,7 @@ def build_round_snapshot(
                 "createdAt": parsed.createdAt,
                 "type": parsed.type,
                 "mimeType": parsed.mimeType,
+                "livePhotoVideoId": parsed.livePhotoVideoId,
                 "isGif": bool(parsed.isGif),
                 "mark": mark,
             }
@@ -349,21 +349,9 @@ def snapshot_assets_to_items(raw_assets: list) -> List[AssetItem]:
     assets: List[AssetItem] = []
     for item in raw_assets:
         try:
-            parsed = RoundAsset(**item)
+            assets.append(AssetItem(**item))
         except Exception:
             continue
-        assets.append(
-            AssetItem(
-                id=parsed.id,
-                fileName=parsed.fileName,
-                createdAt=parsed.createdAt,
-                type=parsed.type,
-                mimeType=parsed.mimeType,
-                isGif=parsed.isGif,
-                mark=parsed.mark,
-                missing=False,
-            )
-        )
     return assets
 
 
@@ -387,20 +375,7 @@ def snapshot_count(snapshot: dict, fallback: int) -> int:
 def store_current_round_from_items(
     count: int, filter_mode: str, items: List[AssetItem]
 ) -> None:
-    assets: List[RoundAsset] = []
-    for item in items:
-        assets.append(
-            RoundAsset(
-                id=item.id,
-                fileName=item.fileName,
-                createdAt=item.createdAt,
-                type=item.type,
-                mimeType=item.mimeType,
-                isGif=item.isGif,
-                mark=item.mark or "none",
-            )
-        )
-    store_current_round(count, filter_mode, assets, True)
+    store_current_round(count, filter_mode, items, True)
 
 
 def adjust_counter(key: str, delta: int) -> None:
@@ -967,28 +942,9 @@ async def api_next(payload: NextRequest) -> NextResponse:
             snap_count = snapshot_count(snapshot, count)
             snap_filter = snapshot.get("filter_mode") or filter_mode
             snap_assets_raw = snapshot.get("assets") or []
-            snap_assets: List[AssetItem] = []
-            snap_round_assets: List[RoundAsset] = []
-            for item in snap_assets_raw:
-                try:
-                    parsed = RoundAsset(**item)
-                except Exception:
-                    continue
-                snap_round_assets.append(parsed)
-                snap_assets.append(
-                    AssetItem(
-                        id=parsed.id,
-                        fileName=parsed.fileName,
-                        createdAt=parsed.createdAt,
-                        type=parsed.type,
-                        mimeType=parsed.mimeType,
-                        isGif=parsed.isGif,
-                        mark=parsed.mark,
-                        missing=False,
-                    )
-                )
-            if snap_round_assets:
-                store_current_round(snap_count, snap_filter, snap_round_assets, True)
+            snap_assets = snapshot_assets_to_items(snap_assets_raw)
+            if snap_assets:
+                store_current_round_from_items(snap_count, snap_filter, snap_assets)
             return NextResponse(
                 assets=snap_assets,
                 used_seen_fallback=False,
@@ -1236,42 +1192,45 @@ async def thumb(asset_id: str):
     return StreamingResponse(iter([content]), media_type=content_type)
 
 
+class MediaStream(StreamingResponse):
+    """Release the upstream stream even when the player disconnects early."""
+
+    def __init__(self, upstream: httpx.Response):
+        self.upstream = upstream
+        headers = {
+            name: upstream.headers[name]
+            for name in ("content-type", "content-length", "content-range", "accept-ranges",
+                         "content-encoding", "etag", "last-modified")
+            if name in upstream.headers
+        }
+        super().__init__(upstream.aiter_raw(), status_code=upstream.status_code, headers=headers)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.upstream.aclose()
+
+
+@app.get("/video/{asset_id}")
+async def video(asset_id: str, request: Request):
+    headers = {key: request.headers[key] for key in ("range", "if-range") if key in request.headers}
+    try:
+        resp = await immich_client.stream_video(asset_id, headers=headers)
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail="视频服务不可用") from exc
+    return MediaStream(resp)
+
+
 @app.get("/media/{asset_id}")
 async def media(asset_id: str, request: Request):
-    """
-    Stream original media (used for GIF preview). Heavier than thumbnail.
-    """
+    """Use the original animated GIF, falling back to its still preview."""
     try:
-        range_header = request.headers.get("range")
-        headers = {"Range": range_header} if range_header else {}
+        headers = {"Range": request.headers["range"]} if "range" in request.headers else {}
         resp = await immich_client.stream_original(asset_id, headers=headers)
-    except Exception as exc:
-        # fallback to thumbnail to avoid blank blocks on GIF failures
-        try:
-            content, content_type = await immich_client.fetch_thumbnail_bytes(asset_id)
-            return StreamingResponse(iter([content]), media_type=content_type)
-        except Exception:
-            raise HTTPException(status_code=502, detail=str(exc))
-    if resp.status_code >= 400:
-        await resp.aclose()
-        try:
-            content, content_type = await immich_client.fetch_thumbnail_bytes(asset_id)
-            return StreamingResponse(iter([content]), media_type=content_type)
-        except Exception:
-            raise HTTPException(status_code=resp.status_code, detail="原图不可用")
-
-    async def iterator():
-        async for chunk in resp.aiter_bytes():
-            yield chunk
-        await resp.aclose()
-
-    media_type = resp.headers.get("content-type", "application/octet-stream")
-    status_code = resp.status_code
-    response = StreamingResponse(iterator(), media_type=media_type, status_code=status_code)
-    for key in ["content-length", "content-range", "accept-ranges"]:
-        if key in resp.headers:
-            response.headers[key] = resp.headers[key]
-    return response
+    except (httpx.RequestError, RuntimeError):
+        return await thumb(asset_id)
+    return MediaStream(resp)
 
 
 @app.get("/api/debug/status", response_model=DebugStatus)

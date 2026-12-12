@@ -3,25 +3,19 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
-class AssetItem(BaseModel):
+class RoundAsset(BaseModel):
     id: str = Field(..., description="Asset ID from Immich")
     fileName: Optional[str] = None
     createdAt: Optional[str] = None
     type: Optional[str] = None
     mimeType: Optional[str] = None
+    livePhotoVideoId: Optional[str] = None
     isGif: bool = False
     mark: str = "none"
+
+
+class AssetItem(RoundAsset):
     missing: bool = False
-
-
-class RoundAsset(BaseModel):
-    id: str
-    fileName: Optional[str] = None
-    createdAt: Optional[str] = None
-    type: Optional[str] = None
-    mimeType: Optional[str] = None
-    isGif: bool = False
-    mark: str = "none"
 
 
 class RandomResponse(BaseModel):
