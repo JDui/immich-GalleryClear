@@ -14,7 +14,7 @@
   </div>
   <div class="page">
     <header class="top-bar glass-bar">
-      <button id="btn-prev" class="prev-button" aria-label="返回上一轮" title="返回上一轮并尝试撤回标记" disabled>
+      <button id="btn-prev" class="prev-button" aria-label="返回上一轮" aria-keyshortcuts="` ~" title="返回上一轮并尝试撤回标记（~）" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
         上一轮
       </button>
@@ -86,7 +86,7 @@
           <option value="exclude-albums" data-compact-label="排除相册">排除相册媒体</option>
         </select>
       </div>
-      <button id="btn-next" class="primary" title="执行当前标记并进入下一轮">
+      <button id="btn-next" class="primary" aria-keyshortcuts="Enter Space" title="执行当前标记并进入下一轮（Enter 或空格）">
         <span>下一轮</span><span class="mark-action">执行标记</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
       </button>

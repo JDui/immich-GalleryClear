@@ -14,7 +14,7 @@
 - 支持过滤模式：全部媒体、预筛相册除外、所有相册照片除外。
 - 页面耗尽状态按过滤模式隔离；删除、恢复或相册缓存变化时会自动失效，避免跳过仍可筛选的图片。
 - 支持返回上一轮，并尽量回滚上一轮已经执行的删除/收藏动作。
-- 视频和 Live Photo 支持静音循环预览，GIF 按原文件播放。画面左上角的红点表示视频，绿点表示 Live Photo，紫点表示 GIF。普通照片没有色点。
+- 视频和 Live Photo 支持静音预览，GIF 按原文件播放。画面左上角的红点表示视频，绿点表示 Live Photo，紫点表示 GIF。普通照片没有色点。
 - 内置调试视窗，可查看 Immich 连接状态、最近 API 调用日志、数据库文件状态，并尝试修复数据库。
 - 使用 SQLite 保存 UI 设置、当前轮次、上一轮记录、计数器和页面扫描状态。
 
@@ -34,7 +34,7 @@ version: "3.8"
 
 services:
   immich-random-cleaner:
-    image: immich-random-cleaner:0.7.37
+    image: immich-random-cleaner:0.7.38
     container_name: immich-random-cleaner
     restart: unless-stopped
     ports:
@@ -67,20 +67,22 @@ http://你的服务器IP:8787/
 
 ## 使用本仓库构建镜像
 
+镜像采用多阶段构建。运行层保留 Python 3.11、应用依赖、时区、CA 证书和 SQLite，默认以 UID 1000 运行。运行层不含 Shell 和 pip，容器内诊断可直接调用 `python`。使用默认启动命令或直接运行 `uvicorn` 即可。
+
 ```bash
-docker build -t immich-random-cleaner:0.7.37 .
+docker build -t immich-random-cleaner:0.7.38 .
 ```
 
 如需导出镜像到其他机器：
 
 ```bash
-docker save immich-random-cleaner:0.7.37 -o immich-random-cleaner-0.7.37.tar
+docker save immich-random-cleaner:0.7.38 -o immich-random-cleaner-0.7.38.tar
 ```
 
 导入：
 
 ```bash
-docker load -i immich-random-cleaner-0.7.37.tar
+docker load -i immich-random-cleaner-0.7.38.tar
 ```
 
 本仓库也提供了示例文件 [docker-compose.example.jks.yml](./docker-compose.example.jks.yml)，可直接复制后修改。
@@ -107,9 +109,12 @@ docker load -i immich-random-cleaner-0.7.37.tar
 
 ## 页面操作说明
 
-- 桌面端将鼠标移入卡片即可播放，移出后恢复封面。手机端自动播放可见的动态媒体。若浏览器限制自动播放，可点封面上的「播放」重试。
+- 桌面端视频自动循环，Live Photo 播放一次后恢复静态照片，GIF 持续播放。鼠标在视频或 Live Photo 上横向移动即可预览对应进度，移开后视频继续播放，已播完的 Live Photo 恢复静态照片。
+- 手机端可见的视频和 Live Photo 仍自动循环，不响应鼠标进度预览。若浏览器限制自动播放，可点封面上的「播放」重试。
 - Live Photo 使用 Immich 返回的 `livePhotoVideoId` 播放配套视频。标记和历史记录以原照片为准。没有配对信息时显示静态照片。
 - 点击单张图片会依次切换为“待删除”“收藏到相册”“无标记”。
+- 按 `1` 至 `9` 可切换第 1 至 9 张的标记，`0` 对应第 10 张。顺序从左上角开始，逐行从左到右。没有对应图片时不执行操作。
+- 按 `Enter` 或空格执行标记并进入下一轮，按 `~` 键（也可直接按反引号）返回上一轮。长按不重复执行。输入、菜单和调试操作期间暂停图库快捷键。
 - 鼠标滚轮停在图片上可放大/缩小预览，支持 1.5x / 2x / 3x。
 - “下一轮”会执行当前标记，并抽取下一轮。
 - “重新抽一组”会放弃当前轮次并重新抽取，不执行当前标记。

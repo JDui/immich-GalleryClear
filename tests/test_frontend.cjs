@@ -15,11 +15,20 @@ const grid = {
   },
 };
 const toastNodes = [];
+const keys = [];
+const controls = {
+  "btn-next": { click: () => keys.push("next") },
+  "btn-prev": { click: () => keys.push("prev") },
+  "grid-custom": { hidden: true },
+  "round-info": { open: false },
+  "tools-menu": { open: false },
+  "debug-panel": { classList: { contains: () => false } },
+};
 const context = vm.createContext({
   window: { innerWidth: 800, innerHeight: 800 },
   document: {
     getElementById: (id) => id === "grid" ? grid :
-      id === "toast-container" ? { appendChild: (node) => toastNodes.push(node) } : null,
+      id === "toast-container" ? { appendChild: (node) => toastNodes.push(node) } : controls[id] || null,
     createElement: () => ({ style: {}, remove() {} }),
   },
   getComputedStyle: () => ({ gap: "10px" }),
@@ -36,6 +45,31 @@ assert.equal(context.mediaKind({ fileName: "MOVIE.MOV" }), "video");
 assert.equal(context.mediaKind({ type: "IMAGE", livePhotoVideoId: "clip" }), "live");
 assert.equal(context.mediaKind({ fileName: "animation.GIF" }), "gif");
 assert.equal(context.mediaKind({ mimeType: "image/gif" }), "gif");
+
+grid.children = Array.from({ length: 10 }, (_, index) => ({ click: () => keys.push(index + 1) }));
+grid.hasAttribute = () => false;
+grid.classList.contains = (name) => gridClasses.has(name);
+const press = (key, options = {}) => context.handleGalleryKey({
+  key, target: { closest: () => null }, preventDefault() {}, ...options,
+});
+for (const key of "1234567890") press(key);
+press("Enter");
+press(" ");
+press("~", { shiftKey: true });
+press("`");
+press("1", { repeat: true });
+press("Enter", { isComposing: true });
+press("2", { ctrlKey: true });
+press("3", { target: { closest: () => true } });
+controls["tools-menu"].open = true;
+press(" ");
+controls["tools-menu"].open = false;
+grid.children.pop();
+press("0");
+gridClasses.add("round-leaving");
+press("Enter");
+gridClasses.clear();
+assert.deepEqual(keys, [1,2,3,4,5,6,7,8,9,10,"next","next","prev","prev"]);
 
 grid.clientWidth = 360;
 grid.clientHeight = 480;

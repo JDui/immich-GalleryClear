@@ -1,25 +1,19 @@
-# syntax=docker/dockerfile:1
-FROM python:3.11-slim
+ARG PYTHON_IMAGE=python:3.11-slim
+FROM ${PYTHON_IMAGE} AS build
+USER root
+WORKDIR /build
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --no-compile -r requirements.txt
+COPY build_runtime.py .
+RUN python -B build_runtime.py
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
+FROM scratch
+COPY --from=build /runtime/ /
+ENV PATH=/usr/local/bin:/usr/bin:/bin \
+    LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2
 WORKDIR /app
-
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
-
-COPY app /app/app
-
-# Create data directory for SQLite
-RUN mkdir -p /app/data
-
-# Optional non-root user
-RUN useradd -ms /bin/bash appuser
-RUN chown -R appuser:appuser /app
+COPY --chown=1000:1000 app/ /app/app/
 USER appuser
-
 EXPOSE 8000
-
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -328,6 +328,9 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
     async def test_player_ranges_and_gif_are_streamed(self):
         def upstream(request):
             self.assertEqual(request.headers["x-api-key"], "test-key")
+            if request.url.path == "/api/assets/cover/thumbnail":
+                return httpx.Response(200, headers={"Content-Type": "image/jpeg"},
+                                      stream=httpx.ByteStream(b"thumbnail"))
             if request.url.path == "/api/assets/animation/original":
                 return httpx.Response(200, headers={"Content-Type": "image/gif"},
                                       stream=httpx.ByteStream(b"GIF89a"))
@@ -359,11 +362,27 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                     invalid = await browser.get("/video/clip", headers={"Range": "bytes=99-"})
                     self.assertEqual(invalid.status_code, 416)
                     self.assertEqual(invalid.headers["content-range"], "bytes */6")
+                    cover = await browser.get("/thumb/cover")
+                    self.assertEqual(cover.content, b"thumbnail")
+                    self.assertEqual(cover.headers["content-type"], "image/jpeg")
                     gif = await browser.get("/media/animation")
                     self.assertEqual(gif.content, b"GIF89a")
 
 
 class ClientConcurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_album_ids_without_loading_metadata(self):
+        client = ImmichClient("http://immich.test", "test-key")
+        stream = httpx.ByteStream(
+            b'{"id":"album","assets":[{"id":"one","exif":{"id":"ignored","text":"'
+            + b"x" * 65536
+            + b'"}},{"asset":{"id":"two"}},{"id":"three","asset":{"id":"nested"}}]}'
+        )
+        response = httpx.Response(200, stream=stream, request=httpx.Request("GET", "http://immich.test"))
+        client._request = AsyncMock(return_value=response)
+        self.assertEqual(await client.list_album_asset_ids("album"), ["one", "two", "three"])
+        self.assertTrue(response.is_closed)
+        self.assertTrue(client._request.await_args.kwargs["stream"])
+
     async def test_album_without_embedded_assets_falls_back_to_search(self):
         client = ImmichClient("http://immich.test", "test-key")
         album_response = httpx.Response(

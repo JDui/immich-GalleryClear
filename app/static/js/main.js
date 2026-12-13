@@ -31,12 +31,11 @@ let markState = {}; // assetId -> 'delete' | 'album' | 'none'
 let currentCount =
   Number(config.gridCount) ||
   (config.gridRows && config.gridCols ? config.gridRows * config.gridCols : 6);
-let currentColumns = 0;
 let currentFilter = config.filterMode || "exclude-prescreen";
 let currentTheme = config.theme || "rainbow";
 let blurActive = 0;
 let blurCurrentUrl = null;
-let blurTimer = null;
+let blurRequest = null;
 let isPreviousView = false;
 let prevAvailable = false;
 const wipeDirections = ["left", "right", "up", "down"];
@@ -53,12 +52,9 @@ function clearWipeClasses(card) {
     "wipe-right",
     "wipe-up",
     "wipe-down",
-    "shatter-out",
     "delete-out",
     "fav-out"
   );
-  const layer = card.querySelector(".shatter-layer");
-  if (layer) layer.remove();
 }
 
 function applyWipeIn(card) {
@@ -87,69 +83,6 @@ function applyFavOut(card) {
   card.classList.add("fav-out");
 }
 
-function createShatterLayer(card) {
-  const existing = card.querySelector(".shatter-layer");
-  if (existing) existing.remove();
-  const img = card.querySelector("img");
-  if (!img) return;
-  const rect = card.getBoundingClientRect();
-  const width = rect.width || img.clientWidth || 0;
-  const height = rect.height || img.clientHeight || 0;
-  if (!width || !height) return;
-  const layer = document.createElement("div");
-  layer.className = "shatter-layer";
-  const targetSize = 20;
-  const cols = Math.min(24, Math.max(12, Math.round(width / targetSize)));
-  const rows = Math.min(18, Math.max(10, Math.round(height / targetSize)));
-  const shardWidth = width / cols;
-  const shardHeight = height / rows;
-  const bgUrl = img.currentSrc || img.src;
-  layer.style.left = `${rect.left}px`;
-  layer.style.top = `${rect.top}px`;
-  layer.style.width = `${width}px`;
-  layer.style.height = `${height}px`;
-  const fragment = document.createDocumentFragment();
-  for (let r = 0; r < rows; r += 1) {
-    for (let c = 0; c < cols; c += 1) {
-      const shard = document.createElement("div");
-      shard.className = "shard";
-      const baseLeft = c * shardWidth;
-      const baseTop = r * shardHeight;
-      const sizeScale = 0.45 + Math.random() * 0.35;
-      const shardW = shardWidth * sizeScale;
-      const shardH = shardHeight * sizeScale;
-      const jitterX = Math.random() * (shardWidth - shardW);
-      const jitterY = Math.random() * (shardHeight - shardH);
-      const left = baseLeft + jitterX;
-      const top = baseTop + jitterY;
-      const tx = (Math.random() - 0.5) * width * 0.28;
-      const ty = height * (0.55 + Math.random() * 0.75);
-      const rot = (Math.random() - 0.5) * 90;
-      const scaleEnd = (0.15 + Math.random() * 0.25).toFixed(2);
-      const baseDelay = (r / rows) * 0.22;
-      shard.style.left = `${left}px`;
-      shard.style.top = `${top}px`;
-      shard.style.width = `${shardW}px`;
-      shard.style.height = `${shardH}px`;
-      shard.style.backgroundImage = `url('${bgUrl}')`;
-      shard.style.backgroundSize = `${width}px ${height}px`;
-      shard.style.backgroundPosition = `-${left}px -${top}px`;
-      shard.style.setProperty("--tx", `${tx}px`);
-      shard.style.setProperty("--ty", `${ty}px`);
-      shard.style.setProperty("--rot", `${rot}deg`);
-      shard.style.setProperty("--scale-end", scaleEnd);
-      shard.style.animationDelay = `${baseDelay + Math.random() * 0.2}s`;
-      fragment.appendChild(shard);
-    }
-  }
-  layer.appendChild(fragment);
-  card.appendChild(layer);
-  setTimeout(() => {
-    if (layer.isConnected) layer.remove();
-  }, 1500);
-}
-
-
 async function wipeOutGrid(mode = "normal") {
   const cards = [...gridEl.querySelectorAll(".card")];
   if (!cards.length) return;
@@ -172,6 +105,11 @@ async function wipeOutGrid(mode = "normal") {
     applyWipeOut(card);
   });
   await sleep(delay);
+  // Release video connections as soon as the exit is invisible, before the
+  // next round request competes with long-running streams for browser slots.
+  if (gridEl.firstElementChild === cards[0] && gridEl.classList.contains("round-leaving")) {
+    previews.forEach((preview) => preview.stop());
+  }
 }
 
 function revealGrid() {
@@ -183,6 +121,7 @@ function revealGrid() {
 
 function restoreGrid() {
   gridEl.querySelectorAll(".card").forEach(clearWipeClasses);
+  syncPreviews();
   revealGrid();
 }
 
@@ -212,31 +151,29 @@ function closeCustomCount() {
 }
 
 function updateBlurBackground(list = assets) {
-  if (blurTimer) {
-    clearTimeout(blurTimer);
-    blurTimer = null;
+  const first = currentTheme === "blur" && list.find((item) => item?.id);
+  const nextUrl = first ? "/thumb/" + encodeURIComponent(first.id) : null;
+  if (blurRequest?.getAttribute("src") === nextUrl) return;
+  if (blurRequest) {
+    blurRequest.onload = blurRequest.onerror = null;
+    blurRequest.removeAttribute("src");
+    blurRequest = null;
   }
-  if (currentTheme !== "blur") {
+  if (!nextUrl) {
     blurCurrentUrl = null;
-    if (blurLayerA) blurLayerA.classList.remove("active");
-    if (blurLayerB) blurLayerB.classList.remove("active");
+    blurLayerA?.classList.remove("active");
+    blurLayerB?.classList.remove("active");
     return;
   }
-  const first = (list || []).find((item) => item && item.id) || null;
-  if (!first) {
-    blurCurrentUrl = null;
-    if (blurLayerA) blurLayerA.classList.remove("active");
-    if (blurLayerB) blurLayerB.classList.remove("active");
-    return;
-  }
-  const nextUrl = `/thumb/${first.id}`;
   if (nextUrl === blurCurrentUrl) return;
   const nextLayer = blurActive === 0 ? blurLayerB : blurLayerA;
   const prevLayer = blurActive === 0 ? blurLayerA : blurLayerB;
   if (!nextLayer || !prevLayer) return;
 
   const img = new Image();
+  blurRequest = img;
   img.onload = () => {
+    blurRequest = null;
     nextLayer.style.backgroundImage = `url('${nextUrl}')`;
     nextLayer.classList.add("active");
     prevLayer.classList.remove("active");
@@ -244,7 +181,7 @@ function updateBlurBackground(list = assets) {
     blurCurrentUrl = nextUrl;
   };
   img.onerror = () => {
-    blurCurrentUrl = null;
+    blurRequest = null;
   };
   img.src = nextUrl;
 }
@@ -285,34 +222,12 @@ function computeGridColumns(count) {
   return bestCols;
 }
 
-function applyOrphanCentering(count, cols) {
-  const cards = [...gridEl.querySelectorAll(".card")];
-  const total = Math.min(count, cards.length);
-  cards.forEach((card) => {
-    card.style.gridColumn = "";
-    card.style.justifySelf = "";
-    card.style.width = "";
-  });
-  if (cols <= 1 || total <= cols) return;
-  if (total % cols !== 1) return;
-  const last = cards[cards.length - 1];
-  if (!last) return;
-  const gap = parseFloat(getComputedStyle(gridEl).gap) || 0;
-  const gridWidth = gridEl.clientWidth || 0;
-  if (!gridWidth) return;
-  const colWidth = (gridWidth - gap * (cols - 1)) / cols;
-  last.style.gridColumn = "1 / -1";
-  last.style.justifySelf = "center";
-  last.style.width = `${colWidth}px`;
-}
-
 function applyGridLayout() {
   const count = gridEl.children.length || currentCount;
   const cols = computeGridColumns(count);
-  currentColumns = cols;
   gridEl.style.setProperty("--grid-cols", String(cols));
   gridEl.style.setProperty("--grid-rows", String(Math.ceil(count / cols)));
-  applyOrphanCentering(count, cols);
+  gridEl.lastElementChild?.classList.toggle("orphan", cols > 1 && count > cols && count % cols === 1);
 }
 
 function toast(message, type = "success", timeout = 2400) {
@@ -456,7 +371,6 @@ async function rememberForwardRound() {
 function applyRoundSettings(data) {
   if (data?.round_count) {
     currentCount = Number(data.round_count) || currentCount;
-    applyGridLayout();
     syncGridPresetUI();
   }
   if (data?.round_filter) {
@@ -564,22 +478,76 @@ function attachPreview(card, surface, item, kind) {
     ? "/video/" + encodeURIComponent(item.livePhotoVideoId || item.id)
     : "/media/" + encodeURIComponent(item.id);
   let visible = !previewObserver;
-  let hovering = false;
   let player = null;
   let retry = null;
+  let playedLive = false;
+  let pointerX = null;
+  let frame = 0;
+  let pendingSeek = null;
+  let resumeTime = 0;
 
   function stop() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    pendingSeek = pointerX = null;
     retry?.remove();
     retry = null;
-    surface.classList.remove("playing");
-    card.style.removeProperty("--play-ratio");
     if (!player) return;
     const old = player;
     player = null;
-    if (isVideo) old.pause();
+    if (isVideo) {
+      if (!old.ended && !playedLive) resumeTime = old.currentTime;
+      old.pause();
+    }
     old.removeAttribute("src");
     if (isVideo) old.load();
     old.remove();
+    surface.classList.remove("playing");
+    card.style.removeProperty("--play-ratio");
+  }
+
+  function seek() {
+    const node = player;
+    if (!node || node.seeking || pendingSeek === null || !Number.isFinite(node.duration)) return;
+    const time = Math.min(node.duration * pendingSeek, Math.max(0, node.duration - 0.01));
+    pendingSeek = null;
+    node.currentTime = time;
+  }
+
+  function scrub() {
+    frame = 0;
+    if (pointerX === null || !player || !player.videoWidth) return;
+    // Letterboxing and zoom change the actual horizontal extent of the video.
+    const rect = surface.getBoundingClientRect();
+    const width = Math.min(rect.width, rect.height * player.videoWidth / player.videoHeight);
+    if (!width) return;
+    const left = rect.left + (rect.width - width) / 2;
+    pendingSeek = Math.max(0, Math.min(1, (pointerX - left) / width));
+    seek();
+  }
+
+  function play(node) {
+    node.play().catch((error) => {
+      if (player === node && pointerX === null && error.name !== "AbortError") {
+        showRetry(node);
+      }
+    });
+  }
+
+  function showRetry(node) {
+    if (player !== node) return;
+    stop();
+    // A user gesture can unlock playback in restrictive mobile WebViews.
+    retry = document.createElement("button");
+    retry.className = "preview-retry";
+    retry.textContent = isVideo ? "播放" : "重试";
+    retry.setAttribute("aria-label", "重试播放" + mediaLabels[kind]);
+    retry.addEventListener("click", (event) => {
+      event.stopPropagation();
+      stop();
+      start();
+    });
+    card.appendChild(retry);
   }
 
   function start() {
@@ -587,56 +555,74 @@ function attachPreview(card, surface, item, kind) {
     player = node;
     node.className = "motion";
     node.setAttribute("aria-hidden", "true");
-    node.addEventListener(isVideo ? "playing" : "load", () => {
-      if (player !== node) return;
+    function showFrame() {
+      if (player !== node || surface.classList.contains("playing")) return;
       const ratio = isVideo ? node.videoWidth / node.videoHeight : node.naturalWidth / node.naturalHeight;
       if (Number.isFinite(ratio) && ratio > 0) card.style.setProperty("--play-ratio", ratio);
       surface.classList.add("playing");
       card.querySelector(".sand-placeholder")?.remove();
-    });
-    function failed() {
-      if (player !== node) return;
-      stop();
-      // A user gesture can unlock playback in restrictive mobile WebViews.
-      retry = document.createElement("button");
-      retry.className = "preview-retry";
-      retry.textContent = isVideo ? "播放" : "重试";
-      retry.setAttribute("aria-label", "重试播放" + mediaLabels[kind]);
-      retry.addEventListener("click", (event) => {
-        event.stopPropagation();
-        stop();
-        start();
-      });
-      card.appendChild(retry);
     }
-    node.addEventListener("error", failed);
+    node.addEventListener("error", () => showRetry(node));
     if (isVideo) {
       node.defaultMuted = node.muted = true;
-      node.playsInline = node.loop = node.autoplay = true;
+      node.playsInline = true;
+      node.preload = "auto";
+      node.loop = kind === "video" || touchPlayback.matches;
       node.setAttribute("webkit-playsinline", "");
       node.disablePictureInPicture = true;
+      node.addEventListener("loadedmetadata", () => {
+        if (node !== player) return;
+        if (pointerX !== null) scrub();
+        else if (resumeTime > 0 && resumeTime < node.duration) node.currentTime = resumeTime;
+      });
+      node.addEventListener("playing", showFrame);
+      node.addEventListener("seeked", () => {
+        if (player !== node || pointerX === null) return;
+        showFrame();
+        seek(); // Drop intermediate pointer samples while a seek is in flight.
+      });
+      node.addEventListener("ended", () => {
+        if (node !== player || pointerX !== null || node.loop) return;
+        playedLive = true;
+        resumeTime = 0;
+        stop();
+      });
+    } else {
+      node.addEventListener("load", showFrame, { once: true });
     }
     surface.appendChild(node);
     node.src = source;
-    if (isVideo) node.play().catch(failed);
+    if (isVideo && pointerX === null) play(node);
   }
 
   function sync() {
-    if (!visible || document.hidden || !(touchPlayback.matches || hovering)) {
+    const loop = kind === "video" || touchPlayback.matches;
+    if (!visible || document.hidden || (!loop && playedLive && pointerX === null)) {
       stop();
     } else if (!player && !retry && card.isConnected) {
       start();
+    } else if (isVideo && player) {
+      player.loop = loop;
     }
   }
 
-  card.addEventListener("pointerenter", (event) => {
-    hovering = event.pointerType !== "touch";
-    sync();
-  });
-  card.addEventListener("pointerleave", () => {
-    hovering = false;
-    sync();
-  });
+  if (isVideo) {
+    card.addEventListener("pointermove", (event) => {
+      if (event.pointerType !== "mouse" || touchPlayback.matches || retry || !visible) return;
+      if (pointerX === null) player?.pause();
+      pointerX = event.clientX;
+      if (!player) sync();
+      if (!frame) frame = requestAnimationFrame(scrub);
+    });
+    const leave = () => {
+      if (pointerX === null) return;
+      pointerX = pendingSeek = null;
+      if (playedLive && !touchPlayback.matches) stop();
+      else if (player) play(player);
+    };
+    card.addEventListener("pointerleave", leave);
+    card.addEventListener("pointercancel", leave);
+  }
   previews.set(card, { stop, sync, setVisible(value) { visible = value; sync(); } });
   previewObserver?.observe(card);
   sync();
@@ -651,11 +637,13 @@ function syncNextAction() {
 function renderGrid(list) {
   gridEl.classList.add("round-leaving");
   previewObserver?.disconnect();
+  coverObserver?.disconnect();
   previews.forEach((preview) => preview.stop());
   previews.clear();
-  gridEl.innerHTML = "";
+  gridEl.replaceChildren();
   markState = {};
   updateBlurBackground(list);
+  const fragment = document.createDocumentFragment();
 
   list.forEach((item) => {
     const initialMark = item.mark || "none";
@@ -699,7 +687,7 @@ function renderGrid(list) {
       showMissingPlaceholder(card);
       card.appendChild(meta);
       applyMarkVisual(card, badge, initialMark);
-      gridEl.appendChild(card);
+      fragment.appendChild(card);
       return;
     }
 
@@ -717,13 +705,20 @@ function renderGrid(list) {
     img.addEventListener("error", () => {
       if (card.isConnected) showMissingPlaceholder(card, "封面不可用");
     }, { once: true });
-    img.src = "/thumb/" + encodeURIComponent(item.id);
+    const url = "/thumb/" + encodeURIComponent(item.id);
+    if (coverObserver && list.length > 12) {
+      img.dataset.src = url;
+      coverObserver.observe(card);
+    } else {
+      img.src = url;
+    }
 
     card.appendChild(meta);
     applyMarkVisual(card, badge, initialMark);
 
     attachPinchZoom(card, surface);
     card.addEventListener("click", () => {
+      if (gridEl.hasAttribute("aria-busy")) return;
       const current = markState[item.id];
       let next = "delete";
       if (current === "delete") next = "album";
@@ -808,10 +803,12 @@ function renderGrid(list) {
       }
     });
 
-    gridEl.appendChild(card);
+    fragment.appendChild(card);
     if (kind !== "photo") attachPreview(card, surface, item, kind);
   });
 
+  gridEl.appendChild(fragment);
+  if (!previewObserver) syncPreviews();
   syncNextAction();
   applyGridLayout();
   gridEl.parentElement.scrollTop = 0;
@@ -941,7 +938,6 @@ async function nextStep() {
         current_assets: snapshotAssets,
       }),
     });
-    await wipePromise;
     applyRoundSettings(data);
     assets = data.assets || [];
     renderGrid(assets);
@@ -986,13 +982,14 @@ async function watchActionJob(jobId) {
 
 async function loadPrevious() {
   if (!btnPrev || btnPrev.disabled) return;
-  await rememberForwardRound();
+  const saving = rememberForwardRound();
   updateStatus("加载上一轮...", "加载中");
   const wipePromise = wipeOutGrid();
   beginLoading(btnPrev);
   scrollToTopAccelerate(900);
   let finalDisabled = false;
   try {
+    await saving;
     const data = await fetchJSON("/api/previous");
     await wipePromise;
     applyRoundSettings(data);
@@ -1155,10 +1152,48 @@ function closeMenu(menu) {
   menu.querySelector("summary").focus({ preventScroll: true });
 }
 
-document.getElementById("btn-refresh").addEventListener("click", refreshRound);
+// All navigation paths share a lock, including the previous-round snapshot request.
+async function changeRound(action) {
+  if (gridEl.hasAttribute("aria-busy")) return;
+  gridEl.setAttribute("aria-busy", "true");
+  try {
+    await action();
+  } finally {
+    gridEl.removeAttribute("aria-busy");
+  }
+}
+
+function handleGalleryKey(event) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target;
+  if (!target?.closest || target.isContentEditable || target.closest("input, textarea, select, [role=textbox]") ||
+      !gridCustom.hidden || toolsMenu.open || roundInfo.open || debugPanel.classList.contains("visible")) return;
+
+  const previous = event.code === "Backquote" || ["`", "~", "～"].includes(event.key);
+  if (event.shiftKey && !previous) return;
+  const next = event.key === "Enter" || event.key === " ";
+  const digit = /^[0-9]$/.test(event.key);
+  if (!previous && !next && !digit) return;
+  // Keep native Enter/Space activation for controls reached with Tab.
+  if (next && target !== btnNext && target.closest("button, summary, a[href]")) return;
+
+  event.preventDefault();
+  if (event.repeat || gridEl.hasAttribute("aria-busy") || gridEl.classList.contains("round-leaving")) return;
+  if (digit) {
+    // DOM order is row-major even when the final card is centered.
+    const index = event.key === "0" ? 9 : Number(event.key) - 1;
+    gridEl.children[index]?.click();
+  } else {
+    (previous ? btnPrev : btnNext).click();
+  }
+}
+
+document.getElementById("btn-refresh").addEventListener("click", () => changeRound(refreshRound));
+document.addEventListener("keydown", handleGalleryKey);
 document.getElementById("btn-reset").addEventListener("click", () => {
   closeMenu(toolsMenu);
-  resetSeen();
+  changeRound(resetSeen);
 });
 btnDebug.addEventListener("click", () => {
   closeMenu(toolsMenu);
@@ -1175,9 +1210,9 @@ btnDebugRefresh.addEventListener("click", () => {
   loadDebugDB();
 });
 document.getElementById("btn-db-fix").addEventListener("click", fixDebugDB);
-document.getElementById("btn-next").addEventListener("click", nextStep);
+btnNext.addEventListener("click", () => changeRound(nextStep));
 if (btnPrev) {
-  btnPrev.addEventListener("click", loadPrevious);
+  btnPrev.addEventListener("click", () => changeRound(loadPrevious));
 }
 
 function applyGrid(count) {
@@ -1243,13 +1278,31 @@ filterSelect.addEventListener("change", () => {
 if (themeSelect) {
   themeSelect.addEventListener("change", () => {
     applyTheme(themeSelect.value);
-    updateBlurBackground();
     saveUiSettings();
     closeMenu(toolsMenu);
   });
 }
 
+for (const layer of [blurLayerA, blurLayerB]) {
+  layer.addEventListener("transitionend", (event) => {
+    if (event.propertyName === "opacity" && !layer.classList.contains("active")) {
+      layer.style.backgroundImage = "";
+    }
+  });
+}
+
 const touchPlayback = window.matchMedia("(hover: none), (pointer: coarse)");
+// Preload the next rows without downloading an entire large round offscreen.
+const coverObserver = typeof IntersectionObserver === "undefined" ? null :
+  new IntersectionObserver((entries, observer) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      const cover = target.querySelector(".cover");
+      cover.src = cover.dataset.src;
+      delete cover.dataset.src;
+      observer.unobserve(target);
+    }
+  }, { root: gridEl.parentElement, rootMargin: "180px 0px" });
 const previewObserver = typeof IntersectionObserver === "undefined" ? null :
   new IntersectionObserver((entries) => {
     for (const entry of entries) previews.get(entry.target)?.setVisible(entry.isIntersecting);
@@ -1292,11 +1345,10 @@ syncGridPresetUI();
 filterSelect.value = currentFilter;
 applyTheme(currentTheme);
 renderDebugConfig();
-window.addEventListener("resize", () => {
-  applyGridLayout();
-});
 // Reflow cards when the available gallery height changes.
 if (typeof ResizeObserver !== "undefined") {
   new ResizeObserver(() => applyGridLayout()).observe(gridEl);
+} else {
+  window.addEventListener("resize", applyGridLayout);
 }
-loadRandom();
+changeRound(loadRandom);

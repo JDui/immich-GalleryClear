@@ -178,7 +178,7 @@ async def get_all_album_asset_ids_cached() -> Set[str]:
     global _all_album_asset_cache
     if _all_album_asset_cache and _is_cache_valid(_all_album_asset_cache[1], ALL_ALBUM_CACHE_TTL_SEC):
         return set(_all_album_asset_cache[0])
-    ids = set(await immich_client.list_all_album_asset_ids())
+    ids = await immich_client.list_all_album_asset_ids()
     previous_ids = _all_album_asset_cache[0] if _all_album_asset_cache else None
     _all_album_asset_cache = (ids, time.monotonic())
     if previous_ids is not None and previous_ids != ids:
@@ -222,7 +222,7 @@ def clear_album_cache(name: str) -> None:
     seen_repo.clear_exhausted_pages("exclude-albums")
 
 
-app = FastAPI(title="Immich Random Cleaner", version="0.7.37", docs_url=None, redoc_url=None)
+app = FastAPI(title="Immich Random Cleaner", version="0.7.38", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 _operation_lock = asyncio.Lock()
@@ -264,9 +264,10 @@ async def load_excluded_ids(filter_mode: str) -> Set[str]:
             get_album_asset_ids_cached(SEEN_ALBUM_NAME),
             get_album_asset_ids_cached(FAV_ALBUM_NAME),
         )
-        return set(seen_ids) | set(favorite_ids)
+        seen_ids.update(favorite_ids)
+        return seen_ids
     if filter_mode == "exclude-albums":
-        return set(await get_all_album_asset_ids_cached())
+        return await get_all_album_asset_ids_cached()
     raise HTTPException(status_code=400, detail="filter_mode 无效")
 
 
@@ -433,6 +434,7 @@ async def fetch_random_assets(
                 page=1, size=page_size
             )
             parsed_first = [normalize_asset(item) for item in first_items]
+            del first_items
             parsed_first = [p for p in parsed_first if p is not None]
             pages_cache[1] = parsed_first
             if total_count is not None and total_count >= 0:
@@ -609,12 +611,12 @@ async def fetch_random_assets(
 
         for page in page_order:
             pages_used.append(page)
-            parsed = pages_cache.get(page)
+            # The randomized page order visits each page only once.
+            parsed = pages_cache.pop(page, None)
             if parsed is None:
                 items, _ = await immich_client.search_assets(page=page, size=page_size)
-                normalized = [normalize_asset(item) for item in items]
-                parsed = [item for item in normalized if item is not None]
-                pages_cache[page] = parsed
+                parsed = [asset for item in items if (asset := normalize_asset(item)) is not None]
+                del items
 
             page_assets = list({asset.id: asset for asset in parsed}.values())
             if not page_assets:
@@ -1186,10 +1188,10 @@ async def api_reset_seen() -> dict:
 @app.get("/thumb/{asset_id}")
 async def thumb(asset_id: str):
     try:
-        content, content_type = await immich_client.fetch_thumbnail_bytes(asset_id)
+        resp = await immich_client.stream_thumbnail(asset_id)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return StreamingResponse(iter([content]), media_type=content_type)
+    return MediaStream(resp)
 
 
 class MediaStream(StreamingResponse):

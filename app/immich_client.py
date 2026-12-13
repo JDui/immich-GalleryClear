@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+import ijson
 
 # Immich API reference:
 # - deleteAssets: https://api.immich.app/endpoints/assets/deleteAssets
@@ -41,7 +42,8 @@ class ImmichClient:
         self._min_interval = max(0, min_interval_ms) / 1000.0
         self._rate_lock = asyncio.Lock()
         self._last_request_at = 0.0
-        self._semaphore = asyncio.Semaphore(max(1, max_concurrency))
+        self._max_concurrency = max(1, max_concurrency)
+        self._semaphore = asyncio.Semaphore(self._max_concurrency)
 
     @staticmethod
     def _truncate(text: Optional[str], max_len: int = 240) -> Optional[str]:
@@ -487,6 +489,37 @@ class ImmichClient:
         except Exception:
             return False
 
+    @staticmethod
+    async def _album_ids(response: httpx.Response) -> Optional[List[str]]:
+        """Read only IDs from large album DTOs, never the complete asset tree."""
+        ids: List[str] = []
+        events = ijson.sendable_list()
+        parser = ijson.parse_coro(events)
+        embedded = False
+        count = 0
+        item_id = nested_id = None
+        # A fixed chunk bounds both decoded JSON and the event queue.
+        async for chunk in response.aiter_bytes(chunk_size=32768):
+            parser.send(chunk)
+            for path, event, value in events:
+                if not path and event not in ("start_map", "map_key", "end_map"):
+                    raise ValueError("Unexpected album response from Immich")
+                if path == "assetCount":
+                    count = int(value or 0)
+                elif path in ("assets", "albumAssets") and event == "start_array":
+                    embedded = True
+                elif path in ("assets.item.id", "albumAssets.item.id"):
+                    item_id = value
+                elif path in ("assets.item.asset.id", "albumAssets.item.asset.id"):
+                    nested_id = value
+                elif path in ("assets.item", "albumAssets.item") and event == "end_map":
+                    if item_id or nested_id:
+                        ids.append(str(item_id or nested_id))
+                    item_id = nested_id = None
+            events.clear()
+        parser.close()
+        return ids if embedded or not count else None
+
     async def list_album_asset_ids(self, album_id: str) -> List[str]:
         """
         Get asset ids in an album.
@@ -495,20 +528,13 @@ class ImmichClient:
         last_error: Optional[Exception] = None
         for path in paths:
             try:
-                resp = await self._request("GET", path)
-                data = resp.json()
-                if not isinstance(data, dict):
-                    raise RuntimeError("Unexpected album response from Immich")
-                has_embedded_assets = "assets" in data or "albumAssets" in data
-                items = data.get("assets") or data.get("albumAssets") or []
-                ids: List[str] = []
-                for it in items:
-                    if not isinstance(it, dict):
-                        continue
-                    aid = it.get("id") or (it.get("asset") or {}).get("id")
-                    if aid:
-                        ids.append(str(aid))
-                if has_embedded_assets or int(data.get("assetCount") or 0) == 0:
+                resp = await self._request("GET", path, stream=True)
+                try:
+                    resp.raise_for_status()
+                    ids = await self._album_ids(resp)
+                finally:
+                    await resp.aclose()
+                if ids is not None:
                     return ids
                 return await self._search_album_asset_ids(album_id)
             except httpx.HTTPStatusError as exc:
@@ -547,21 +573,22 @@ class ImmichClient:
             page += 1
         raise RuntimeError(f"Album pagination exceeded safety limit for {album_id}")
 
-    async def list_all_album_asset_ids(self) -> List[str]:
+    async def list_all_album_asset_ids(self) -> set[str]:
         albums = await self.list_albums()
-        album_ids = [str(album["id"]) for album in albums if album.get("id")]
-        results = await asyncio.gather(
-            *(self.list_album_asset_ids(album_id) for album_id in album_ids),
-            return_exceptions=True,
-        )
-        failures = [result for result in results if isinstance(result, Exception)]
-        if failures:
-            raise RuntimeError(
-                f"Failed to read {len(failures)} of {len(album_ids)} albums: {failures[0]}"
-            )
-        ids: List[str] = []
+        album_ids = iter(str(album["id"]) for album in albums if album.get("id"))
+        ids: set[str] = set()
+
+        async def collect():
+            for album_id in album_ids:
+                ids.update(await self.list_album_asset_ids(album_id))
+
+        # A streaming request releases its request slot once headers arrive.
+        # Bound the number of album bodies being decoded as well.
+        workers = [collect() for _ in range(min(len(albums), self._max_concurrency))]
+        results = await asyncio.gather(*workers, return_exceptions=True)
         for result in results:
-            ids.extend(result)
+            if isinstance(result, BaseException):
+                raise result
         return ids
 
     async def list_assets(self, skip: int = 0, take: int = 500) -> List[Dict[str, Any]]:
@@ -630,7 +657,7 @@ class ImmichClient:
         for path in paths:
             try:
                 resp = await self._request("GET", path, stream=True, headers=hdrs)
-                if resp.status_code < 400:
+                if resp.status_code < 400 and resp.headers.get("content-length") != "0":
                     return resp
                 await resp.aclose()
             except Exception as exc:
@@ -647,8 +674,8 @@ class ImmichClient:
         Tries multiple query variants to improve compatibility.
         """
         paths = [
-            f"/api/assets/{asset_id}/thumbnail?size=preview&format=webp",
             f"/api/assets/{asset_id}/thumbnail?size=preview&format=jpeg",
+            f"/api/assets/{asset_id}/thumbnail?size=preview&format=webp",
             f"/api/assets/{asset_id}/thumbnail?size=thumbnail&format=webp",
             f"/api/assets/{asset_id}/thumbnail?size=thumbnail&format=jpeg",
             f"/api/assets/{asset_id}/thumbnail?isWebp=false",
@@ -662,7 +689,7 @@ class ImmichClient:
         for path in paths:
             try:
                 resp = await self._request("GET", path, stream=True, headers=headers)
-                if resp.status_code < 400:
+                if resp.status_code < 400 and resp.headers.get("content-length") != "0":
                     return resp
                 await resp.aclose()
             except Exception as exc:
@@ -671,34 +698,6 @@ class ImmichClient:
         if last_exc:
             raise last_exc
         raise RuntimeError("Unable to fetch thumbnail")
-
-    async def fetch_thumbnail_bytes(self, asset_id: str) -> Tuple[bytes, str]:
-        """
-        Fetch thumbnail as bytes (non-stream) to avoid client disconnect issues.
-        Returns (content, content_type)
-        """
-        paths = [
-            f"/api/assets/{asset_id}/thumbnail?size=preview&format=jpeg",
-            f"/api/assets/{asset_id}/thumbnail?size=preview&format=webp",
-            f"/api/assets/{asset_id}/thumbnail?size=thumbnail&format=jpeg",
-            f"/api/assets/{asset_id}/thumbnail?size=thumbnail&format=webp",
-            f"/api/assets/{asset_id}/thumbnail?isWebp=false",
-            f"/api/assets/{asset_id}/thumbnail",
-            f"/api/asset/thumbnail/{asset_id}",
-            f"/api/asset/thumbnail/{asset_id}?isWebp=false",
-        ]
-        headers = {"Accept": "image/*"}
-        last_error: Optional[str] = None
-        for path in paths:
-            try:
-                resp = await self._request("GET", path, headers=headers)
-            except Exception as exc:
-                last_error = str(exc)
-                continue
-            if resp.status_code < 400 and resp.content:
-                return resp.content, resp.headers.get("content-type", "image/jpeg")
-            last_error = f"HTTP {resp.status_code}"
-        raise RuntimeError(f"Thumbnail fetch failed: {last_error or 'unknown error'}")
 
     async def close(self) -> None:
         if self._client:
