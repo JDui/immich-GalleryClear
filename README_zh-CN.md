@@ -34,7 +34,7 @@ version: "3.8"
 
 services:
   immich-random-cleaner:
-    image: immich-random-cleaner:0.7.39
+    image: immich-random-cleaner:0.7.40
     container_name: immich-random-cleaner
     restart: unless-stopped
     ports:
@@ -70,19 +70,19 @@ http://你的服务器IP:8787/
 镜像采用多阶段构建。运行层保留 Python 3.11、应用依赖、时区、CA 证书和 SQLite，默认以 UID 1000 运行。运行层不含 Shell 和 pip，容器内诊断可直接调用 `python`。使用默认启动命令或直接运行 `uvicorn` 即可。
 
 ```bash
-docker build -t immich-random-cleaner:0.7.39 .
+docker build -t immich-random-cleaner:0.7.40 .
 ```
 
 如需导出镜像到其他机器：
 
 ```bash
-docker save immich-random-cleaner:0.7.39 -o immich-random-cleaner-0.7.39.tar
+docker save immich-random-cleaner:0.7.40 -o immich-random-cleaner-0.7.40.tar
 ```
 
 导入：
 
 ```bash
-docker load -i immich-random-cleaner-0.7.39.tar
+docker load -i immich-random-cleaner-0.7.40.tar
 ```
 
 本仓库也提供了示例文件 [docker-compose.example.jks.yml](./docker-compose.example.jks.yml)，可直接复制后修改。

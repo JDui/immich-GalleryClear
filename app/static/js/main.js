@@ -280,10 +280,6 @@ function showMissingPlaceholder(card, label = "资源不可用") {
   requestAnimationFrame(() => {
     if (placeholder.isConnected) placeholder.classList.add("visible");
   });
-  const img = card.querySelector("img");
-  if (img) {
-    img.style.opacity = "0";
-  }
 }
 
 function createSandPlaceholder(text = "加载中") {
@@ -302,26 +298,39 @@ function fadeOutSand(placeholder) {
     placeholder.remove();
     return;
   }
+  // Let the placeholder fade behind the photo without another DOM change later.
+  placeholder.ariaHidden = "true";
   placeholder.classList.remove("visible");
   placeholder.classList.add("fade-out");
-  setTimeout(() => {
-    if (placeholder.isConnected) {
-      placeholder.remove();
-    }
-  }, 900);
 }
 
-async function revealCardImage(card, img, placeholder) {
+async function revealCardImage(card, img) {
   if (!card.isConnected) return;
   await decodeImage(img);
   if (!card.isConnected) return;
-  // Even a cached image needs an initial transparent paint before fading in.
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  // Commit the decoded image before the next paint. The surface is already
+  // in the grid, so it can fade in without toggling the image's visibility.
+  if (card.dataset.kind !== "photo" && img.naturalHeight) {
+    card.style.setProperty("--cover-ratio", img.naturalWidth / img.naturalHeight);
+  }
+  card.querySelector(".media-surface").prepend(img);
+  card.classList.add("img-loaded");
+  fadeOutSand(card.querySelector(".sand-placeholder"));
+  previews.get(card)?.coverReady();
+}
+
+function loadCardCover(card) {
+  const img = new Image();
+  img.className = "cover";
+  img.alt = card.querySelector(".meta").textContent;
+  img.decoding = "async";
+  img.addEventListener("load", () => revealCardImage(card, img), { once: true });
+  img.addEventListener("error", () => {
     if (!card.isConnected) return;
-    card.classList.add("img-loaded");
-    fadeOutSand(placeholder);
+    showMissingPlaceholder(card, "封面不可用");
     previews.get(card)?.coverReady();
-  }));
+  }, { once: true });
+  img.src = "/thumb/" + encodeURIComponent(card.dataset.id);
 }
 
 function applyMarkVisual(card, badge, state) {
@@ -676,6 +685,8 @@ function renderGrid(list) {
   previews.forEach((preview) => preview.stop());
   previews.clear();
   gridEl.replaceChildren();
+  const dense = list.length > 12;
+  gridEl.classList.toggle("dense", dense);
   markState = {};
   updateBlurBackground(list);
   const fragment = document.createDocumentFragment();
@@ -688,7 +699,6 @@ function renderGrid(list) {
     card.dataset.id = item.id;
     applyWipeIn(card);
 
-    const img = document.createElement("img");
     const kind = mediaKind(item);
     card.dataset.kind = kind;
     if (kind !== "photo") {
@@ -699,9 +709,6 @@ function renderGrid(list) {
       dot.setAttribute("aria-label", dot.title);
       card.appendChild(dot);
     }
-    img.alt = item.fileName || item.id;
-    img.decoding = "async";
-
     const meta = document.createElement("div");
     meta.className = "meta";
     meta.textContent = item.fileName || item.id;
@@ -722,29 +729,14 @@ function renderGrid(list) {
     card.appendChild(sand);
     const surface = document.createElement("div");
     surface.className = "media-surface";
-    surface.appendChild(img);
-    card.appendChild(surface);
-    img.className = "cover";
-    img.addEventListener("load", () => {
-      if (kind !== "photo" && img.naturalHeight) {
-        card.style.setProperty("--cover-ratio", img.naturalWidth / img.naturalHeight);
-      }
-      revealCardImage(card, img, sand);
-    }, { once: true });
-    img.addEventListener("error", () => {
-      if (!card.isConnected) return;
-      showMissingPlaceholder(card, "封面不可用");
-      previews.get(card)?.coverReady();
-    }, { once: true });
-    const url = "/thumb/" + encodeURIComponent(item.id);
-    if (coverObserver && list.length > 12) {
-      img.dataset.src = url;
+    card.append(surface, meta);
+    if (coverObserver && dense) {
+      card.classList.add("deferred");
       coverObserver.observe(card);
     } else {
-      img.src = url;
+      loadCardCover(card);
     }
 
-    card.appendChild(meta);
     applyMarkVisual(card, badge, initialMark);
 
     attachPinchZoom(card, surface);
@@ -844,7 +836,7 @@ function renderGrid(list) {
   const firstCard = gridEl.firstElementChild;
   setTimeout(() => {
     if (firstCard?.isConnected) {
-      gridEl.querySelectorAll(".sand-placeholder").forEach((sand) => sand.classList.add("visible"));
+      gridEl.querySelectorAll(".sand-placeholder:not(.fade-out)").forEach((sand) => sand.classList.add("visible"));
     }
   }, 250);
   if (!previewObserver) syncPreviews();
@@ -1345,10 +1337,10 @@ const coverObserver = typeof IntersectionObserver === "undefined" ? null :
   new IntersectionObserver((entries, observer) => {
     for (const { target, isIntersecting } of entries) {
       if (!isIntersecting || !target.isConnected) continue;
-      const cover = target.querySelector(".cover");
-      cover.src = cover.dataset.src;
-      delete cover.dataset.src;
       observer.unobserve(target);
+      if (!target.classList.contains("deferred")) continue;
+      target.classList.remove("deferred");
+      loadCardCover(target);
     }
   }, { root: gridEl.parentElement, rootMargin: "180px 0px" });
 const previewObserver = typeof IntersectionObserver === "undefined" ? null :

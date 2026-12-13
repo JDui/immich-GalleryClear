@@ -222,7 +222,7 @@ def clear_album_cache(name: str) -> None:
     seen_repo.clear_exhausted_pages("exclude-albums")
 
 
-app = FastAPI(title="Immich Random Cleaner", version="0.7.39", docs_url=None, redoc_url=None)
+app = FastAPI(title="Immich Random Cleaner", version="0.7.40", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 _operation_lock = asyncio.Lock()

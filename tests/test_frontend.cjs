@@ -135,23 +135,36 @@ assert.equal(gridClasses.has("round-leaving"), false);
 async function checkImageHandoff() {
   let finishDecode;
   img.decode = () => new Promise((resolve) => { finishDecode = resolve; });
+  const mounted = [];
+  const surface = { prepend: (node) => mounted.unshift(node) };
+  const sandClasses = new Set(["visible"]);
+  const sand = { isConnected: true, classList: {
+    contains: (name) => sandClasses.has(name),
+    add: (name) => sandClasses.add(name),
+    remove: (name) => sandClasses.delete(name),
+  } };
+  card.querySelector = (selector) => selector === ".media-surface" ? surface : sand;
+  card.dataset.kind = "photo";
   card.isConnected = true;
   classes.add("delete-out");
-  const pending = context.revealCardImage(card, img, null);
-  assert.equal(frames.length, 0, "Do not start a fade while decoding");
+  const timerCount = timers.length;
+  const pending = context.revealCardImage(card, img);
+  assert.equal(mounted.length, 0, "An undecoded image must stay outside the painted surface");
+  assert.equal(sandClasses.has("visible"), true);
   finishDecode();
   await pending;
-  frames.shift()();
-  assert.equal(classes.has("img-loaded"), false, "Cached images need a transparent paint first");
-  frames.shift()();
+  assert.equal(frames.length, 0, "Use the decoded frame without waiting two more paints");
+  assert.equal(mounted[0], img);
+  assert.equal(sandClasses.has("fade-out"), true);
+  assert.equal(timers.length, timerCount, "No delayed removal should repaint the finished card");
   assert.equal(classes.has("img-loaded"), true);
   assert.equal(classes.has("delete-out"), true, "Late loads must never restart an exiting card");
 
-  const oldRound = context.revealCardImage(card, img, null);
+  const oldRound = context.revealCardImage(card, img);
   card.isConnected = false;
   finishDecode();
   await oldRound;
-  assert.equal(frames.length, 0, "Discard late decodes from the previous round");
+  assert.equal(mounted.length, 1, "Discard late decodes from the previous round");
 }
 
 checkImageHandoff().then(() => {

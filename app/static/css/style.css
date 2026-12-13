@@ -523,8 +523,12 @@ body.theme-blur::before {
   width: calc((100% + var(--gallery-gap)) / var(--grid-cols) - var(--gallery-gap));
 }
 
-.card {
+.grid.dense .card {
   content-visibility: auto;
+}
+
+.card {
+  contain: paint;
   container-type: size;
   touch-action: pan-y;
   position: relative;
@@ -603,7 +607,7 @@ body.theme-blur::before {
   pointer-events: none;
 }
 
-.card:has(.cover[data-src]) .sand-placeholder {
+.card.deferred .sand-placeholder {
   display: none;
 }
 
@@ -635,7 +639,7 @@ body.theme-blur::before {
 
 .sand-placeholder.fade-out {
   opacity: 0;
-  transition: opacity 0.9s ease;
+  transition: opacity 0.45s ease;
 }
 
 .sand-placeholder:not(.visible)::before,
@@ -723,6 +727,12 @@ body.theme-blur::before {
   transition: opacity 0.45s ease, transform 0.3s cubic-bezier(0.33, 1, 0.68, 1), transform-origin 0.3s cubic-bezier(0.33, 1, 0.68, 1);
 }
 
+/* Keep the small, on-screen batch on the same layer when its fade finishes.
+   Large scrollable rounds must not reserve one layer per offscreen photo. */
+@media (hover: none), (pointer: coarse) {
+  .grid:not(.dense) .media-surface { will-change: opacity; }
+}
+
 /* Whichever source becomes ready first, fade the entire surface in only once. */
 .card.img-loaded .media-surface,
 .media-surface.playing { opacity: 1; }
@@ -735,7 +745,6 @@ body.theme-blur::before {
   object-fit: contain;
 }
 
-.card:not(.img-loaded) .cover { visibility: hidden; }
 .media-surface .motion { opacity: 0; transition: opacity 0.14s ease; }
 .media-surface.playing .motion { opacity: 1; }
 .media-surface.playing .cover {
