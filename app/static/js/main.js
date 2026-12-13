@@ -150,6 +150,16 @@ function closeCustomCount() {
   syncGridPresetUI();
 }
 
+// A load event can precede rasterization on mobile. If decode() is unavailable
+// or rejects a usable image, keep the normal load-event fallback.
+async function decodeImage(img) {
+  try {
+    await img.decode?.();
+  } catch {
+    // A detached or superseded request is checked again by the caller.
+  }
+}
+
 function updateBlurBackground(list = assets) {
   const first = currentTheme === "blur" && list.find((item) => item?.id);
   const nextUrl = first ? "/thumb/" + encodeURIComponent(first.id) : null;
@@ -161,8 +171,7 @@ function updateBlurBackground(list = assets) {
   }
   if (!nextUrl) {
     blurCurrentUrl = null;
-    blurLayerA?.classList.remove("active");
-    blurLayerB?.classList.remove("active");
+    blurBackdrop.classList.remove("has-image");
     return;
   }
   if (nextUrl === blurCurrentUrl) return;
@@ -172,11 +181,14 @@ function updateBlurBackground(list = assets) {
 
   const img = new Image();
   blurRequest = img;
-  img.onload = () => {
+  img.onload = async () => {
+    await decodeImage(img);
+    if (img !== blurRequest) return;
     blurRequest = null;
-    nextLayer.style.backgroundImage = `url('${nextUrl}')`;
+    nextLayer.replaceChildren(img);
     nextLayer.classList.add("active");
     prevLayer.classList.remove("active");
+    blurBackdrop.classList.add("has-image");
     blurActive = blurActive === 0 ? 1 : 0;
     blurCurrentUrl = nextUrl;
   };
@@ -285,7 +297,11 @@ function createSandPlaceholder(text = "加载中") {
 }
 
 function fadeOutSand(placeholder) {
-  if (!placeholder || !placeholder.isConnected) return;
+  if (!placeholder?.isConnected || placeholder.classList.contains("fade-out")) return;
+  if (!placeholder.classList.contains("visible")) {
+    placeholder.remove();
+    return;
+  }
   placeholder.classList.remove("visible");
   placeholder.classList.add("fade-out");
   setTimeout(() => {
@@ -295,14 +311,16 @@ function fadeOutSand(placeholder) {
   }, 900);
 }
 
-function revealCardImage(card, img, placeholder) {
+async function revealCardImage(card, img, placeholder) {
   if (!card.isConnected) return;
-  if (!img.isConnected) card.appendChild(img);
-  // Cached images and GIFs must also have an initial transparent paint.
+  await decodeImage(img);
+  if (!card.isConnected) return;
+  // Even a cached image needs an initial transparent paint before fading in.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (!card.isConnected) return;
     card.classList.add("img-loaded");
     fadeOutSand(placeholder);
+    previews.get(card)?.coverReady();
   }));
 }
 
@@ -556,11 +574,11 @@ function attachPreview(card, surface, item, kind) {
     node.className = "motion";
     node.setAttribute("aria-hidden", "true");
     function showFrame() {
-      if (player !== node || surface.classList.contains("playing")) return;
+      if (player !== node || !card.isConnected || surface.classList.contains("playing")) return;
       const ratio = isVideo ? node.videoWidth / node.videoHeight : node.naturalWidth / node.naturalHeight;
       if (Number.isFinite(ratio) && ratio > 0) card.style.setProperty("--play-ratio", ratio);
       surface.classList.add("playing");
-      card.querySelector(".sand-placeholder")?.remove();
+      fadeOutSand(card.querySelector(".sand-placeholder"));
     }
     node.addEventListener("error", () => showRetry(node));
     if (isVideo) {
@@ -575,20 +593,30 @@ function attachPreview(card, surface, item, kind) {
         if (pointerX !== null) scrub();
         else if (resumeTime > 0 && resumeTime < node.duration) node.currentTime = resumeTime;
       });
-      node.addEventListener("playing", showFrame);
+      // "playing" can fire before the compositor has received a video frame.
+      // Subscribe once, including when the first frame comes from a paused seek.
+      if (node.requestVideoFrameCallback) {
+        node.requestVideoFrameCallback(showFrame);
+      } else {
+        const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(showFrame));
+        node.addEventListener("playing", afterPaint, { once: true });
+        node.addEventListener("seeked", afterPaint, { once: true });
+      }
       node.addEventListener("seeked", () => {
         if (player !== node || pointerX === null) return;
-        showFrame();
         seek(); // Drop intermediate pointer samples while a seek is in flight.
       });
       node.addEventListener("ended", () => {
         if (node !== player || pointerX !== null || node.loop) return;
         playedLive = true;
         resumeTime = 0;
-        stop();
+        sync();
       });
     } else {
-      node.addEventListener("load", showFrame, { once: true });
+      node.addEventListener("load", async () => {
+        await decodeImage(node);
+        showFrame();
+      }, { once: true });
     }
     surface.appendChild(node);
     node.src = source;
@@ -597,8 +625,11 @@ function attachPreview(card, surface, item, kind) {
 
   function sync() {
     const loop = kind === "video" || touchPlayback.matches;
-    if (!visible || document.hidden || (!loop && playedLive && pointerX === null)) {
+    if (!visible || document.hidden) {
       stop();
+    } else if (!loop && playedLive && pointerX === null) {
+      // A short Live Photo may finish before its still has decoded.
+      if (card.classList.contains("img-loaded") || card.querySelector(".missing-placeholder")) stop();
     } else if (!player && !retry && card.isConnected) {
       start();
     } else if (isVideo && player) {
@@ -617,13 +648,17 @@ function attachPreview(card, surface, item, kind) {
     const leave = () => {
       if (pointerX === null) return;
       pointerX = pendingSeek = null;
-      if (playedLive && !touchPlayback.matches) stop();
+      if (playedLive && !touchPlayback.matches) sync();
       else if (player) play(player);
     };
     card.addEventListener("pointerleave", leave);
     card.addEventListener("pointercancel", leave);
   }
-  previews.set(card, { stop, sync, setVisible(value) { visible = value; sync(); } });
+  previews.set(card, {
+    stop, sync,
+    coverReady() { if (playedLive && player) sync(); },
+    setVisible(value) { visible = value; sync(); },
+  });
   previewObserver?.observe(card);
   sync();
 }
@@ -675,14 +710,6 @@ function renderGrid(list) {
     badge.className = "badge hidden";
     card.appendChild(badge);
 
-    const sand = createSandPlaceholder();
-    card.appendChild(sand);
-    requestAnimationFrame(() => {
-      if (sand.isConnected && !sand.classList.contains("fade-out")) {
-        sand.classList.add("visible");
-      }
-    });
-
     if (item.missing) {
       showMissingPlaceholder(card);
       card.appendChild(meta);
@@ -691,6 +718,8 @@ function renderGrid(list) {
       return;
     }
 
+    const sand = createSandPlaceholder();
+    card.appendChild(sand);
     const surface = document.createElement("div");
     surface.className = "media-surface";
     surface.appendChild(img);
@@ -703,7 +732,9 @@ function renderGrid(list) {
       revealCardImage(card, img, sand);
     }, { once: true });
     img.addEventListener("error", () => {
-      if (card.isConnected) showMissingPlaceholder(card, "封面不可用");
+      if (!card.isConnected) return;
+      showMissingPlaceholder(card, "封面不可用");
+      previews.get(card)?.coverReady();
     }, { once: true });
     const url = "/thumb/" + encodeURIComponent(item.id);
     if (coverObserver && list.length > 12) {
@@ -808,6 +839,14 @@ function renderGrid(list) {
   });
 
   gridEl.appendChild(fragment);
+  // A first-frame class toggle can skip the CSS delay on mobile. Only show
+  // placeholders still waiting for a decoded frame after the initial paint.
+  const firstCard = gridEl.firstElementChild;
+  setTimeout(() => {
+    if (firstCard?.isConnected) {
+      gridEl.querySelectorAll(".sand-placeholder").forEach((sand) => sand.classList.add("visible"));
+    }
+  }, 250);
   if (!previewObserver) syncPreviews();
   syncNextAction();
   applyGridLayout();
@@ -1283,13 +1322,22 @@ if (themeSelect) {
   });
 }
 
-for (const layer of [blurLayerA, blurLayerB]) {
-  layer.addEventListener("transitionend", (event) => {
-    if (event.propertyName === "opacity" && !layer.classList.contains("active")) {
-      layer.style.backgroundImage = "";
-    }
-  });
+// Fade the new background over an opaque previous one. Fading both layers
+// simultaneously lets the white page show through halfway into the change.
+function releaseOldBackground() {
+  for (const layer of [blurLayerA, blurLayerB]) {
+    if (!layer.classList.contains("active")) layer.replaceChildren();
+  }
 }
+blurBackdrop.addEventListener("animationend", (event) => {
+  if (event.animationName === "blur-in") releaseOldBackground();
+});
+blurBackdrop.addEventListener("transitionend", () => {
+  if (blurCurrentUrl) return;
+  blurLayerA.classList.remove("active");
+  blurLayerB.classList.remove("active");
+  releaseOldBackground();
+});
 
 const touchPlayback = window.matchMedia("(hover: none), (pointer: coarse)");
 // Preload the next rows without downloading an entire large round offscreen.

@@ -125,21 +125,38 @@ assert.equal(toastNodes.length, 1, "Errors must still be shown");
 
 const frames = [];
 context.requestAnimationFrame = (fn) => frames.push(fn);
-classes.add("delete-out");
-classes.delete("img-loaded");
-card.isConnected = true;
-card.appendChild = (node) => { node.isConnected = true; };
-context.revealCardImage(card, img, { isConnected: false });
-assert.equal(classes.has("img-loaded"), false);
-frames.shift()();
-assert.equal(classes.has("img-loaded"), false, "Cached images need a transparent paint first");
-frames.shift()();
-assert.equal(classes.has("img-loaded"), true);
-assert.equal(classes.has("delete-out"), true, "Late loads must never restart an exiting card");
 gridClasses.add("round-leaving");
 context.revealGrid();
 frames.shift()();
 assert.equal(gridClasses.has("round-leaving"), true);
 frames.shift()();
 assert.equal(gridClasses.has("round-leaving"), false);
-console.log("Layout, touch zoom, error-only notifications and fade handoff checks passed");
+
+async function checkImageHandoff() {
+  let finishDecode;
+  img.decode = () => new Promise((resolve) => { finishDecode = resolve; });
+  card.isConnected = true;
+  classes.add("delete-out");
+  const pending = context.revealCardImage(card, img, null);
+  assert.equal(frames.length, 0, "Do not start a fade while decoding");
+  finishDecode();
+  await pending;
+  frames.shift()();
+  assert.equal(classes.has("img-loaded"), false, "Cached images need a transparent paint first");
+  frames.shift()();
+  assert.equal(classes.has("img-loaded"), true);
+  assert.equal(classes.has("delete-out"), true, "Late loads must never restart an exiting card");
+
+  const oldRound = context.revealCardImage(card, img, null);
+  card.isConnected = false;
+  finishDecode();
+  await oldRound;
+  assert.equal(frames.length, 0, "Discard late decodes from the previous round");
+}
+
+checkImageHandoff().then(() => {
+  console.log("Layout, touch zoom, error-only notifications and fade handoff checks passed");
+}).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
