@@ -1,9 +1,11 @@
+import logging
 import math
 import asyncio
 import os
 import random
 import sqlite3
 import time
+from collections import OrderedDict
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -140,6 +142,23 @@ _album_id_cache: Dict[str, Tuple[str, float]] = {}
 _all_album_asset_cache: Optional[Tuple[Set[str], float]] = None
 _page_cache: Dict[int, Tuple[int, Optional[int], float]] = {}
 
+# One small record per open document. Large album sets stay shared and are
+# updated by mark/undo actions. API callers without a view retain TTL semantics.
+_views: OrderedDict[str, set[str]] = OrderedDict()
+_tail_task: Optional[asyncio.Task] = None
+_deferred_pages: Dict[str, Set[int]] = {}
+
+
+def remember_view(view: Optional[str]) -> None:
+    if view:
+        if len(view) > 80:
+            raise HTTPException(status_code=400, detail="Invalid view identifier")
+        _views.setdefault(view, set())
+        _views.move_to_end(view)
+        if len(_views) > 128:
+            _views.popitem(last=False)
+
+
 def _is_cache_valid(ts: float, ttl: int) -> bool:
     if ttl <= 0:
         return True
@@ -157,9 +176,9 @@ async def get_album_id_cached(name: str, *, create_if_missing: bool = False) -> 
         _album_id_cache[name] = (album_id, time.monotonic())
     return album_id
 
-async def get_album_asset_ids_cached(name: str) -> Set[str]:
+async def get_album_asset_ids_cached(name: str, reuse: bool = False) -> Set[str]:
     entry = _album_asset_cache.get(name)
-    if entry and _is_cache_valid(entry[1], ALBUM_CACHE_TTL_SEC):
+    if entry and (reuse or _is_cache_valid(entry[1], ALBUM_CACHE_TTL_SEC)):
         return set(entry[0])
     album_id = await get_album_id_cached(name, create_if_missing=False)
     if not album_id:
@@ -169,19 +188,21 @@ async def get_album_asset_ids_cached(name: str) -> Set[str]:
     previous_ids = entry[0] if entry else None
     _album_asset_cache[name] = (ids, time.monotonic())
     if previous_ids is not None and previous_ids != ids:
+        _deferred_pages.clear()
         if name in {SEEN_ALBUM_NAME, FAV_ALBUM_NAME}:
             seen_repo.clear_exhausted_pages("exclude-prescreen")
         seen_repo.clear_exhausted_pages("exclude-albums")
     return set(ids)
 
-async def get_all_album_asset_ids_cached() -> Set[str]:
+async def get_all_album_asset_ids_cached(reuse: bool = False) -> Set[str]:
     global _all_album_asset_cache
-    if _all_album_asset_cache and _is_cache_valid(_all_album_asset_cache[1], ALL_ALBUM_CACHE_TTL_SEC):
+    if _all_album_asset_cache and (reuse or _is_cache_valid(_all_album_asset_cache[1], ALL_ALBUM_CACHE_TTL_SEC)):
         return set(_all_album_asset_cache[0])
     ids = await immich_client.list_all_album_asset_ids()
     previous_ids = _all_album_asset_cache[0] if _all_album_asset_cache else None
     _all_album_asset_cache = (ids, time.monotonic())
     if previous_ids is not None and previous_ids != ids:
+        _deferred_pages.pop("exclude-albums", None)
         seen_repo.clear_exhausted_pages("exclude-albums")
     return set(ids)
 
@@ -208,6 +229,7 @@ def cache_remove_album_assets(name: str, ids: List[str]) -> None:
     if _all_album_asset_cache:
         _all_album_asset_cache[0].difference_update(ids)
         _all_album_asset_cache = (_all_album_asset_cache[0], time.monotonic())
+    _deferred_pages.clear()
     if name in {SEEN_ALBUM_NAME, FAV_ALBUM_NAME}:
         seen_repo.clear_exhausted_pages("exclude-prescreen")
     seen_repo.clear_exhausted_pages("exclude-albums")
@@ -217,12 +239,13 @@ def clear_album_cache(name: str) -> None:
     _album_asset_cache.pop(name, None)
     _album_id_cache.pop(name, None)
     _all_album_asset_cache = None
+    _deferred_pages.clear()
     if name in {SEEN_ALBUM_NAME, FAV_ALBUM_NAME}:
         seen_repo.clear_exhausted_pages("exclude-prescreen")
     seen_repo.clear_exhausted_pages("exclude-albums")
 
 
-app = FastAPI(title="Immich Random Cleaner", version="0.7.41", docs_url=None, redoc_url=None)
+app = FastAPI(title="Immich Random Cleaner", version="0.7.42", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 _operation_lock = asyncio.Lock()
@@ -256,18 +279,18 @@ def random_page_order(pages: Set[int]) -> List[int]:
     return [first_page, *remaining]
 
 
-async def load_excluded_ids(filter_mode: str) -> Set[str]:
+async def load_excluded_ids(filter_mode: str, reuse: bool = False) -> Set[str]:
     if filter_mode == "all":
         return set()
     if filter_mode == "exclude-prescreen":
         seen_ids, favorite_ids = await asyncio.gather(
-            get_album_asset_ids_cached(SEEN_ALBUM_NAME),
-            get_album_asset_ids_cached(FAV_ALBUM_NAME),
+            get_album_asset_ids_cached(SEEN_ALBUM_NAME, reuse),
+            get_album_asset_ids_cached(FAV_ALBUM_NAME, reuse),
         )
         seen_ids.update(favorite_ids)
         return seen_ids
     if filter_mode == "exclude-albums":
-        return await get_all_album_asset_ids_cached()
+        return await get_all_album_asset_ids_cached(reuse)
     raise HTTPException(status_code=400, detail="filter_mode 无效")
 
 
@@ -403,6 +426,13 @@ async def probe_last_page(
     # A saved page number is only a starting point, never proof of a boundary.
     start = hint if hint and 1 < hint <= PAGE_PROBE_LIMIT else 1
     step = 1
+    # Without a hint, first bracket the common 2..2048 range. An occupied
+    # upper endpoint continues outward, so this is not a library size cap.
+    cold = start == 1 and PAGE_PROBE_LIMIT >= 2048
+    if cold and len(first_ids) < page_size and not await occupied(2):
+        return 1
+    if cold:
+        start = 2048
     if await occupied(start):
         low = start
         while True:
@@ -413,6 +443,8 @@ async def probe_last_page(
                 break
             low = high
             step *= 2
+    elif cold:
+        low, high = 1, start
     else:
         high = start
         while True:
@@ -431,11 +463,59 @@ async def probe_last_page(
     return low
 
 
+async def check_tail(hint: int) -> int:
+    """Only fetch the first ID of each logical page, not 200 full assets."""
+    async def first_id(page: int):
+        offset = (page - 1) * PAGE_SIZE
+        items, _ = await immich_client.search_assets(page=offset + 1, size=1)
+        if not items:
+            return None
+        return items[0].get("id") or items[0].get("assetId")
+
+    if 1 < hint < PAGE_PROBE_LIMIT:
+        try:
+            first, tail, beyond = await asyncio.gather(
+                first_id(1), first_id(hint), first_id(hint + 1)
+            )
+            if first and tail and first != tail and not beyond:
+                return hint
+        except (httpx.HTTPError, RuntimeError):
+            # Older servers may reject large offsets. Verify with normal pages.
+            pass
+    items, _ = await immich_client.search_assets(page=1, size=PAGE_SIZE)
+    pages = {1: [a for item in items if (a := normalize_asset(item)) is not None]}
+    return await probe_last_page(PAGE_SIZE, pages, hint)
+
+
+def schedule_tail_check(hint: int) -> None:
+    """Coalesce reloads. An open document never waits on this network work."""
+    global _tail_task
+    if _tail_task and not _tail_task.done():
+        return
+
+    async def refresh():
+        try:
+            actual = await check_tail(hint)
+            async with _operation_lock:
+                entry = _page_cache.get(PAGE_SIZE)
+                if entry and entry[0] == hint and actual != hint:
+                    seen_repo.clear_exhausted_pages()
+                    _deferred_pages.clear()
+                    seen_repo.set_total_pages_record(actual)
+                    _page_cache[PAGE_SIZE] = (actual, None, time.monotonic())
+        except Exception:
+            # Preserve the last usable boundary on transient upstream failures.
+            logging.getLogger(__name__).warning("Background page validation failed", exc_info=True)
+
+    _tail_task = asyncio.create_task(refresh())
+
+
 async def fetch_random_assets(
     count: int,
     filter_mode: str = "all",
     force_validate_pages: bool = False,
     omit_ids: Optional[Set[str]] = None,
+    view: Optional[str] = None,
 ) -> RandomResponse:
     validate_count(count)
     # Pending mutations must never reappear, even in the seen-image fallback.
@@ -464,12 +544,13 @@ async def fetch_random_assets(
     pages_cache: Dict[int, List[AssetItem]] = {}
     try:
         lookup_start = time.monotonic()
-        recorded_total = seen_repo.get_total_pages_record()
+        active = bool(view and view in _views)
         cache_entry = _page_cache.get(page_size)
         if (not force_validate_pages and cache_entry
-                and _is_cache_valid(cache_entry[2], PAGES_CACHE_TTL_SEC)):
+                and (active or _is_cache_valid(cache_entry[2], PAGES_CACHE_TTL_SEC))):
             last_page, total_assets, _ = cache_entry
         else:
+            recorded_total = seen_repo.get_total_pages_record()
             first_items, total_count = await immich_client.search_assets(page=1, size=page_size)
             pages_cache[1] = [
                 asset for item in first_items if (asset := normalize_asset(item)) is not None
@@ -480,42 +561,48 @@ async def fetch_random_assets(
             reported = max(1, math.ceil(total_assets / page_size)) if total_assets is not None else None
             # Some servers report a per-page count. Never let it silently
             # collapse a previously verified multi-page library.
-            if force_validate_pages or reported is None or (recorded_total and reported < recorded_total):
+            ambiguous_total = (not recorded_total or recorded_total == 1) and total_assets == page_size
+            if force_validate_pages or ambiguous_total or reported is None or (recorded_total and reported < recorded_total):
                 hint = recorded_total or reported
                 last_page = await probe_last_page(page_size, pages_cache, hint)
                 if reported != last_page:
                     total_assets = None
             else:
                 last_page = reported
+            recorded_assets_raw = seen_repo.get_meta("total_assets")
+            try:
+                recorded_assets = int(recorded_assets_raw) if recorded_assets_raw is not None else None
+            except Exception:
+                recorded_assets = None
+            library_changed = (
+                (recorded_total is not None and recorded_total != last_page)
+                or (
+                    total_assets is not None
+                    and recorded_assets is not None
+                    and recorded_assets != total_assets
+                )
+            )
+            if library_changed:
+                _deferred_pages.clear()
+                seen_repo.clear_exhausted_pages()
+            if recorded_total != last_page:
+                seen_repo.set_total_pages_record(last_page)
+            if total_assets is not None and recorded_assets != total_assets:
+                seen_repo.set_meta("total_assets", str(total_assets))
+
         # Keep the existing sliding TTL during an active review session.
         _page_cache[page_size] = (last_page, total_assets, time.monotonic())
         lookup_stats = (
             f"page_requests={len(pages_cache)}, "
             f"page_lookup_ms={round((time.monotonic() - lookup_start) * 1000)}"
         )
-        recorded_assets_raw = seen_repo.get_meta("total_assets")
-        try:
-            recorded_assets = int(recorded_assets_raw) if recorded_assets_raw is not None else None
-        except Exception:
-            recorded_assets = None
-        library_changed = (
-            (recorded_total is not None and recorded_total != last_page)
-            or (
-                total_assets is not None
-                and recorded_assets is not None
-                and recorded_assets != total_assets
-            )
-        )
-        if library_changed:
-            seen_repo.clear_exhausted_pages()
-        if recorded_total != last_page:
-            seen_repo.set_total_pages_record(last_page)
-        if total_assets is not None and recorded_assets != total_assets:
-            seen_repo.set_meta("total_assets", str(total_assets))
-
-        # Refresh filter inputs before trusting a fully exhausted state. A TTL
-        # refresh may discover externally removed album membership and reopen pages.
-        excluded_ids = await load_excluded_ids(filter_mode)
+        remember_view(view)
+        filter_start = time.monotonic()
+        reuse = bool(view and filter_mode in _views[view])
+        excluded_ids = await load_excluded_ids(filter_mode, reuse=reuse)
+        if view:
+            _views[view].add(filter_mode)
+        lookup_stats += f", filter_ms={round((time.monotonic() - filter_start) * 1000)}"
         exhausted_pages = seen_repo.get_exhausted_pages(filter_mode)
         available_pages = set(range(1, last_page + 1)) - exhausted_pages
         total_pages_calculated = last_page
@@ -544,7 +631,12 @@ async def fetch_random_assets(
         # uniformly first, then choose random assets within that page. Other
         # pages are visited in random order only when the first page cannot
         # fill the requested count after filtering.
-        page_order = random_page_order(available_pages)
+        # A deletion shifts page boundaries. Recheck previously empty pages
+        # only after fresh candidates, always before falling back to seen items.
+        deferred = available_pages & _deferred_pages.get(filter_mode, set())
+        page_order = random_page_order(available_pages - deferred)
+        if deferred:
+            page_order.extend(random_page_order(deferred))
 
         selected: List[AssetItem] = []
         selected_ids: Set[str] = set()
@@ -552,6 +644,7 @@ async def fetch_random_assets(
         fallback_reservoir_ids: Set[str] = set()
         fallback_seen = 0
         pending_exhausted: Dict[int, Set[str]] = {}
+        newly_exhausted: Set[int] = set()
 
         def consider_fallback(asset: AssetItem) -> None:
             nonlocal fallback_seen
@@ -575,6 +668,8 @@ async def fetch_random_assets(
 
         for page in page_order:
             pages_used.append(page)
+            if page in deferred:
+                _deferred_pages.get(filter_mode, set()).discard(page)
             # The randomized page order visits each page only once.
             parsed = pages_cache.pop(page, None)
             if parsed is None:
@@ -584,7 +679,7 @@ async def fetch_random_assets(
 
             page_assets = list({asset.id: asset for asset in parsed}.values())
             if not page_assets:
-                seen_repo.mark_page_exhausted(page, filter_mode)
+                newly_exhausted.add(page)
                 continue
 
             for asset in page_assets:
@@ -598,7 +693,7 @@ async def fetch_random_assets(
             ]
             if not eligible:
                 if filter_mode != "all":
-                    seen_repo.mark_page_exhausted(page, filter_mode)
+                    newly_exhausted.add(page)
                 continue
 
             remaining = count - len(selected)
@@ -651,8 +746,9 @@ async def fetch_random_assets(
 
         for page, required_ids in pending_exhausted.items():
             if required_ids.issubset(successful_seen_ids):
-                seen_repo.mark_page_exhausted(page, filter_mode)
+                newly_exhausted.add(page)
 
+        seen_repo.mark_pages_exhausted(newly_exhausted, filter_mode)
         if used_seen_fallback:
             message = message or "已扫描全部候选页，未见图片不足，补充了部分已见图片。"
         elif len(selected) < count and selected:
@@ -712,6 +808,9 @@ async def fetch_random_assets(
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
+    if _tail_task and not _tail_task.done():
+        _tail_task.cancel()
+        await asyncio.gather(_tail_task, return_exceptions=True)
     await wait_for_actions()
     await immich_client.close()
 
@@ -742,6 +841,7 @@ async def index(request: Request) -> HTMLResponse:
 async def api_random(
     count: int = Query(None),
     filter_mode: str = Query(DEFAULT_FILTER_MODE),
+    view: Optional[str] = None,
 ) -> RandomResponse:
     default_count, _, current_theme = load_ui_settings()
     target = count or default_count
@@ -758,7 +858,11 @@ async def api_random(
                 recorded_total = seen_repo.get_total_pages_record()
                 if recorded_total:
                     _page_cache[PAGE_SIZE] = (recorded_total, None, time.monotonic())
-            seen_repo.set_meta("current_restored", "1")
+            if view and view not in _views and PAGE_SIZE in _page_cache:
+                remember_view(view)
+                schedule_tail_check(_page_cache[PAGE_SIZE][0])
+            elif not view:
+                seen_repo.set_meta("current_restored", "1")
             return RandomResponse(
                 assets=snap_assets,
                 used_seen_fallback=False,
@@ -769,7 +873,7 @@ async def api_random(
                 deleted_total=seen_repo.get_counter("deleted_count"),
                 favorited_total=seen_repo.get_counter("favorited_count"),
                 pages_used=None,
-                total_pages_considered=None,
+                total_pages_considered=_page_cache[PAGE_SIZE][0] if PAGE_SIZE in _page_cache else None,
                 total_assets=None,
                 stats_debug=None,
                 previous_available=seen_repo.is_prev_ready(),
@@ -778,7 +882,7 @@ async def api_random(
                 round_filter=snap_filter,
             )
         seen_repo.clear_current_round()
-    result = await fetch_random_assets(target, filter_mode)
+    result = await fetch_random_assets(target, filter_mode, view=view)
     store_current_round_from_items(target, filter_mode, result.assets)
     seen_repo.set_meta("current_restored", "0")
     return result
@@ -789,6 +893,7 @@ async def api_random(
 async def api_refresh(
     count: int = Query(None),
     filter_mode: str = Query(DEFAULT_FILTER_MODE),
+    view: Optional[str] = None,
 ) -> RandomResponse:
     default_count, _, current_theme = load_ui_settings()
     target = count or default_count
@@ -816,7 +921,7 @@ async def api_refresh(
     seen_repo.clear_forward_round()
     seen_repo.set_meta("current_restored", "0")
 
-    result = await fetch_random_assets(target, filter_mode)
+    result = await fetch_random_assets(target, filter_mode, view=view)
     store_current_round_from_items(target, filter_mode, result.assets)
     seen_repo.set_meta("current_restored", "0")
     return result
@@ -893,7 +998,7 @@ async def api_delete(payload: DeleteRequest) -> DeleteResponse:
 
 @app.post("/api/next", response_model=NextResponse)
 @serialized_operation
-async def api_next(payload: NextRequest) -> NextResponse:
+async def api_next(payload: NextRequest, view: Optional[str] = None) -> NextResponse:
     default_count, _, current_theme = load_ui_settings()
     count = payload.count or default_count
     filter_mode = payload.filter_mode or DEFAULT_FILTER_MODE
@@ -980,11 +1085,11 @@ async def api_next(payload: NextRequest) -> NextResponse:
         except Exception as exc:
             return 0, list(payload.delete_ids), str(exc)
 
-    force_validate = seen_repo.get_meta("current_restored") == "1"
+    force_validate = not view and seen_repo.get_meta("current_restored") == "1"
     if force_validate:
         seen_repo.set_meta("current_restored", "0")
     random_result = await fetch_random_assets(
-        count, filter_mode, force_validate_pages=force_validate,
+        count, filter_mode, force_validate_pages=force_validate, view=view,
         omit_ids=set(payload.delete_ids) | set(payload.album_ids),
     )
     store_current_round_from_items(count, filter_mode, random_result.assets)
@@ -1016,11 +1121,12 @@ async def api_next(payload: NextRequest) -> NextResponse:
                     cache_add_album_assets(FAV_ALBUM_NAME, successful_ids)
                 if deleted:
                     seen_repo.incr_counter("deleted_count", deleted)
-                    # This cache holds page counts, not image contents. Keep
-                    # the old upper bound until normal TTL expiry so deletes
-                    # do not force a slow tail probe on the next foreground
-                    # request. Every sampled page still comes live from Immich.
-                seen_repo.clear_exhausted_pages()
+                    # Page boundaries may shift. Retain hints, not hard exclusions.
+                    for mode in ("exclude-prescreen", "exclude-albums"):
+                        _deferred_pages.setdefault(mode, set()).update(
+                            seen_repo.get_exhausted_pages(mode)
+                        )
+                    seen_repo.clear_exhausted_pages()
                 job.update(
                     deleted=deleted, album_added=added,
                     failed_delete=failed_delete, failed_album=failed_album,
@@ -1082,7 +1188,7 @@ async def api_previous() -> RandomResponse:
             restored_count, failed_ids = await immich_client.restore_assets(restore_ids)
             if restored_count:
                 adjust_counter("deleted_count", -restored_count)
-                _page_cache.clear()
+                _deferred_pages.clear()
                 seen_repo.clear_exhausted_pages()
         except Exception:
             pass
@@ -1140,6 +1246,10 @@ async def api_reset_seen() -> dict:
     seen_repo.clear_prev_round()
     seen_repo.clear_forward_round()
     _page_cache.clear()
+    if _tail_task:
+        _tail_task.cancel()
+    _views.clear()
+    _deferred_pages.clear()
     global _all_album_asset_cache
     _all_album_asset_cache = None
     seen_repo.reset_tracking()

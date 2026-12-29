@@ -34,7 +34,7 @@ version: "3.8"
 
 services:
   immich-random-cleaner:
-    image: immich-random-cleaner:0.7.41
+    image: immich-random-cleaner:0.7.42
     container_name: immich-random-cleaner
     restart: unless-stopped
     ports:
@@ -70,19 +70,19 @@ http://你的服务器IP:8787/
 镜像采用多阶段构建。运行层保留 Python 3.11、应用依赖、时区、CA 证书和 SQLite，默认以 UID 1000 运行。运行层不含 Shell 和 pip，容器内诊断可直接调用 `python`。使用默认启动命令或直接运行 `uvicorn` 即可。
 
 ```bash
-docker build -t immich-random-cleaner:0.7.41 .
+docker build -t immich-random-cleaner:0.7.42 .
 ```
 
 如需导出镜像到其他机器：
 
 ```bash
-docker save immich-random-cleaner:0.7.41 -o immich-random-cleaner-0.7.41.tar
+docker save immich-random-cleaner:0.7.42 -o immich-random-cleaner-0.7.42.tar
 ```
 
 导入：
 
 ```bash
-docker load -i immich-random-cleaner-0.7.41.tar
+docker load -i immich-random-cleaner-0.7.42.tar
 ```
 
 本仓库也提供了示例文件 [docker-compose.example.jks.yml](./docker-compose.example.jks.yml)，可直接复制后修改。
@@ -109,9 +109,11 @@ docker load -i immich-random-cleaner-0.7.41.tar
 
 ## 总页数探测
 
-恢复上轮后首次点击“下一轮”会校验总页数。若已有记录，程序先查首页、上次的尾页和相邻页。页数有变化时，沿增减方向扩大查找范围，再二分定位新尾页。没有历史记录且 Immich 未提供总数时，仍从首页开始探测。
+同一个网页内连续操作或闲置后继续抽图，复用已确认的总页数和当前过滤模式的相册成员缓存。标记和撤销会更新成员缓存。外部修改相册后可重新加载页面，首次读取按相册缓存有效期检查。服务重启、重置筛选记录或超过最近 128 个页面的缓存容量后会重新建立缓存。未传 `view` 的 API 客户端继续使用原有的缓存时间。
 
-抽图响应的 `stats_debug` 中，`page_requests` 是确定总页数时查询的页数，命中缓存时为 0。`page_lookup_ms` 是这个阶段的耗时（毫秒），`scanned_pages` 是随后为筛选媒体而遍历的页数。
+恢复上轮时立即复用已记录的总页数，后台只校验一次。通常只需读取首页、上次尾页和相邻页各一条记录。边界有变化或服务器不支持这种查询时，回退到正常分页。没有历史记录且总数不可信时，先在 2048 页范围内二分定位，再按需向外扩展。删除可能使分页错位，因此优先从未筛完的页随机抽取，候选不足时重新检查先前已筛完的页，再考虑已看图片。
+
+响应的 `stats_debug` 中，`page_requests` 与 `page_lookup_ms` 分别记录前台寻址查询数和耗时（毫秒），不含后台校验。`filter_ms` 记录加载过滤条件的耗时，`scanned_pages` 记录抽图时遍历的页数。
 
 ## 页面操作说明
 

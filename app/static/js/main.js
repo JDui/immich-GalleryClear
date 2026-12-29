@@ -846,6 +846,9 @@ function renderGrid(list) {
   revealGrid();
 }
 
+// Per-document identity, independent of tab storage and plain-HTTP support.
+const galleryView = Date.now().toString(36) + Math.random().toString(36).slice(2);
+
 async function fetchJSON(url, options = {}) {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json" },
@@ -878,7 +881,7 @@ async function loadRandom() {
   const wipePromise = wipeOutGrid();
   try {
     const data = await fetchJSON(
-      `/api/random?count=${currentCount}&filter_mode=${currentFilter}`
+      `/api/random?count=${currentCount}&filter_mode=${currentFilter}&view=${galleryView}`
     );
     await wipePromise;
     applyRoundSettings(data);
@@ -907,7 +910,7 @@ async function refreshRound() {
   const wipePromise = wipeOutGrid();
   try {
     const data = await fetchJSON(
-      `/api/refresh?count=${currentCount}&filter_mode=${currentFilter}`,
+      `/api/refresh?count=${currentCount}&filter_mode=${currentFilter}&view=${galleryView}`,
       { method: "POST" }
     );
     await wipePromise;
@@ -956,7 +959,7 @@ async function nextStep() {
   scrollToTopAccelerate(900);
   try {
     await wipePromise;
-    const data = await fetchJSON("/api/next", {
+    const data = await fetchJSON("/api/next?view=" + galleryView, {
       method: "POST",
       body: JSON.stringify({
         delete_ids: deleteIds,

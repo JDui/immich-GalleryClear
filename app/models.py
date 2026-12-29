@@ -90,13 +90,16 @@ class SeenRepository:
         return int(row[0]) if row else 0
 
     def mark_page_exhausted(self, page: int, filter_mode: str) -> None:
+        self.mark_pages_exhausted([page], filter_mode)
+
+    def mark_pages_exhausted(self, pages: Iterable[int], filter_mode: str) -> None:
+        rows = [(filter_mode, int(page)) for page in pages]
+        if not rows:
+            return
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO exhausted_page_states(filter_mode, page)
-                VALUES (?, ?)
-                """,
-                (str(filter_mode), int(page)),
+            conn.executemany(
+                "INSERT OR IGNORE INTO exhausted_page_states(filter_mode, page) VALUES (?, ?)",
+                rows,
             )
             conn.commit()
 

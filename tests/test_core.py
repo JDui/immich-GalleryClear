@@ -167,6 +167,98 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
                 await main.probe_last_page(1, pages, 2)
         self.assertLessEqual(max(fake.search_calls), 3)
 
+    async def test_cold_window_is_not_a_cap(self):
+        for last in (714, 2048, 2049):
+            with self.subTest(last=last):
+                fake = FakeImmichClient({n: [asset(str(n))] for n in range(1, last + 1)}, None)
+                with patch.object(main, "immich_client", fake):
+                    pages = {1: [main.normalize_asset(asset("1"))]}
+                    self.assertEqual(await main.probe_last_page(1, pages, None), last)
+                self.assertLessEqual(len(fake.search_calls), 12)
+
+    async def test_shifted_pages_are_rechecked_before_seen_fallback(self):
+        fake = FakeImmichClient({1: [asset("seen")], 2: [asset("fresh")]}, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = SeenRepository(str(Path(tmp) / "state.db"))
+            with (
+                patch.object(main, "PAGE_SIZE", 1),
+                patch.object(main, "seen_repo", repo),
+                patch.object(main, "immich_client", fake),
+                patch.object(main, "_page_cache", {}),
+                patch.object(main, "_deferred_pages", {"exclude-prescreen": {2}}),
+                patch.object(main, "load_excluded_ids", AsyncMock(return_value={"seen"})),
+                patch.object(main, "get_album_id_cached", AsyncMock(return_value="album")),
+            ):
+                result = await main.fetch_random_assets(1, "exclude-prescreen")
+                self.assertEqual(result.pages_used, [1, 2])
+                self.assertEqual(result.assets[0].id, "fresh")
+                self.assertFalse(result.used_seen_fallback)
+                self.assertEqual(repo.get_exhausted_pages("exclude-prescreen"), {1, 2})
+
+    async def test_document_reuses_tail_and_filters_after_idle(self):
+        for last in (714, 2048):
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as tmp:
+                repo = SeenRepository(str(Path(tmp) / "state.db"))
+                repo.set_total_pages_record(last)
+                fake = FakeImmichClient({2: [asset("one"), asset("two")]}, total=None)
+                fake.list_album_asset_ids = AsyncMock(return_value=[])
+                with (
+                    patch.object(main, "immich_client", fake),
+                    patch.object(main, "seen_repo", repo),
+                    patch.object(main, "_views", main.OrderedDict()),
+                    patch.object(main, "_page_cache", {200: (last, None, -10000)}),
+                    patch.object(main, "_album_asset_cache", {}),
+                    patch.object(main, "_all_album_asset_cache", None),
+                    patch.object(main, "get_album_id_cached", AsyncMock(return_value="album")),
+                    patch.object(main, "random_page_order", return_value=[2]),
+                ):
+                    main.remember_view("a")
+                    first = await main.fetch_random_assets(1, "exclude-prescreen", view="a")
+                    self.assertEqual(fake.list_album_asset_ids.await_count, 2)
+                    with patch.object(main, "_is_cache_valid", return_value=False):
+                        result = await main.fetch_random_assets(1, "exclude-prescreen", view="a")
+                    self.assertEqual(result.total_pages_considered, last)
+                    self.assertIn("page_requests=0,", result.stats_debug)
+                    self.assertEqual(fake.search_calls, [2, 2])
+                    self.assertEqual(fake.list_album_asset_ids.await_count, 2)
+                    self.assertNotEqual(first.assets[0].id, result.assets[0].id)
+
+    async def test_reload_starts_one_nonblocking_tail_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = SeenRepository(str(Path(tmp) / "state.db"))
+            repo.set_total_pages_record(714)
+            gate = asyncio.Event()
+            async def verify(hint):
+                await gate.wait()
+                return hint + 1
+            with (
+                patch.object(main, "seen_repo", repo),
+                patch.object(main, "_views", main.OrderedDict()),
+                patch.object(main, "_page_cache", {}),
+                patch.object(main, "_tail_task", None),
+                patch.object(main, "check_tail", AsyncMock(side_effect=verify)) as check,
+            ):
+                main.store_current_round_from_items(1, "all", [main.AssetItem(id="a")])
+                restored = await main.api_random(1, "all", view="a")
+                self.assertEqual(restored.total_pages_considered, 714)
+                await main.api_random(1, "all", view="b")
+                gate.set()
+                await main._tail_task
+                await main.api_random(1, "all", view="a")
+                check.assert_awaited_once_with(714)
+                self.assertEqual(repo.get_total_pages_record(), 715)
+
+    async def test_sparse_tail_reads_one_asset_per_offset(self):
+        for last in (714, 2048):
+            client = AsyncMock()
+            async def search(page, size):
+                self.assertEqual(size, 1)
+                return ([asset(str(page))] if page <= last * 200 else []), None
+            client.search_assets.side_effect = search
+            with patch.object(main, "immich_client", client):
+                self.assertEqual(await main.check_tail(last), last)
+            self.assertEqual(client.search_assets.await_count, 3)
+
     async def test_validated_page_cache_wins_over_incorrect_server_count(self):
         fake = FakeImmichClient(
             {
