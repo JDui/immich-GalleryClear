@@ -140,6 +140,33 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.total_pages_considered, 1100)
         self.assertEqual(result.total_returned, 1)
 
+    async def test_tail_probe_uses_previous_boundary_in_both_directions(self):
+        for actual in (494, 493, 495, 1, 301, 1100):
+            with self.subTest(actual=actual):
+                fake = FakeImmichClient(
+                    {n: [asset(str(n))] for n in range(1, actual + 1)}, total=None
+                )
+                pages = {1: [main.normalize_asset(asset("1"))]}
+                with patch.object(main, "immich_client", fake):
+                    result = await main.probe_last_page(1, pages, 494)
+                self.assertEqual(result, actual)
+                self.assertEqual(len(fake.search_calls), len(set(fake.search_calls)))
+                if actual == 494:
+                    self.assertEqual(fake.search_calls, [494, 495])
+                elif abs(actual - 494) == 1:
+                    self.assertLessEqual(len(fake.search_calls), 4)
+
+    async def test_tail_probe_rejects_repeated_first_page_and_respects_limit(self):
+        pages = {1: [main.normalize_asset(asset("1"))]}
+        fake = FakeImmichClient({2: [asset("2")], 3: [asset("1")]}, total=None)
+        with patch.object(main, "immich_client", fake), patch.object(main, "PAGE_PROBE_LIMIT", 3):
+            with self.assertRaisesRegex(RuntimeError, "重复第一页"):
+                await main.probe_last_page(1, pages, 3)
+            fake.pages[3] = [asset("3")]
+            with self.assertRaisesRegex(RuntimeError, "安全上限"):
+                await main.probe_last_page(1, pages, 2)
+        self.assertLessEqual(max(fake.search_calls), 3)
+
     async def test_validated_page_cache_wins_over_incorrect_server_count(self):
         fake = FakeImmichClient(
             {
@@ -170,6 +197,7 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(first.total_pages_considered, 3)
         self.assertEqual(second.total_pages_considered, 3)
+        self.assertIn("page_requests=0,", second.stats_debug)
 
     async def test_recorded_pages_block_second_round_collapse_after_cache_clear(self):
         fake = FakeImmichClient(
@@ -200,6 +228,7 @@ class SamplingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.total_pages_considered, 3)
         self.assertIsNone(result.total_assets)
+        self.assertIn("page_requests=3,", result.stats_debug)
         self.assertEqual(cached_pages, 3)
         self.assertIsNone(cached_total)
 

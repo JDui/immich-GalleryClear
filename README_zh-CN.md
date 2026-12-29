@@ -34,7 +34,7 @@ version: "3.8"
 
 services:
   immich-random-cleaner:
-    image: immich-random-cleaner:0.7.40
+    image: immich-random-cleaner:0.7.41
     container_name: immich-random-cleaner
     restart: unless-stopped
     ports:
@@ -70,19 +70,19 @@ http://你的服务器IP:8787/
 镜像采用多阶段构建。运行层保留 Python 3.11、应用依赖、时区、CA 证书和 SQLite，默认以 UID 1000 运行。运行层不含 Shell 和 pip，容器内诊断可直接调用 `python`。使用默认启动命令或直接运行 `uvicorn` 即可。
 
 ```bash
-docker build -t immich-random-cleaner:0.7.40 .
+docker build -t immich-random-cleaner:0.7.41 .
 ```
 
 如需导出镜像到其他机器：
 
 ```bash
-docker save immich-random-cleaner:0.7.40 -o immich-random-cleaner-0.7.40.tar
+docker save immich-random-cleaner:0.7.41 -o immich-random-cleaner-0.7.41.tar
 ```
 
 导入：
 
 ```bash
-docker load -i immich-random-cleaner-0.7.40.tar
+docker load -i immich-random-cleaner-0.7.41.tar
 ```
 
 本仓库也提供了示例文件 [docker-compose.example.jks.yml](./docker-compose.example.jks.yml)，可直接复制后修改。
@@ -106,6 +106,12 @@ docker load -i immich-random-cleaner-0.7.40.tar
 | `PAGE_PROBE_LIMIT` | `1048576` | Immich 未返回总数时，页数探测的安全上限。 |
 | `SEARCH_MAX_PAGES` | `30` | 兼容旧配置，目前页面仅展示该配置值。 |
 | `DEBUG_MODE` | `false` | 调试模式标记，会显示在页面配置中。 |
+
+## 总页数探测
+
+恢复上轮后首次点击“下一轮”会校验总页数。若已有记录，程序先查首页、上次的尾页和相邻页。页数有变化时，沿增减方向扩大查找范围，再二分定位新尾页。没有历史记录且 Immich 未提供总数时，仍从首页开始探测。
+
+抽图响应的 `stats_debug` 中，`page_requests` 是确定总页数时查询的页数，命中缓存时为 0。`page_lookup_ms` 是这个阶段的耗时（毫秒），`scanned_pages` 是随后为筛选媒体而遍历的页数。
 
 ## 页面操作说明
 

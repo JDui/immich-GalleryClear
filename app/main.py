@@ -222,7 +222,7 @@ def clear_album_cache(name: str) -> None:
     seen_repo.clear_exhausted_pages("exclude-albums")
 
 
-app = FastAPI(title="Immich Random Cleaner", version="0.7.40", docs_url=None, redoc_url=None)
+app = FastAPI(title="Immich Random Cleaner", version="0.7.41", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 _operation_lock = asyncio.Lock()
@@ -383,6 +383,54 @@ def adjust_counter(key: str, delta: int) -> None:
     seen_repo.incr_counter(key, delta)
 
 
+async def probe_last_page(
+    page_size: int, pages: Dict[int, List[AssetItem]], hint: Optional[int]
+) -> int:
+    """Bracket the tail around a previous result, then bisect the gap."""
+    first_ids = tuple(item.id for item in pages[1])
+    if not first_ids:
+        return 1
+
+    async def occupied(page: int) -> bool:
+        if page not in pages:
+            items, _ = await immich_client.search_assets(page=page, size=page_size)
+            parsed = [asset for item in items if (asset := normalize_asset(item)) is not None]
+            if tuple(item.id for item in parsed) == first_ids:
+                raise RuntimeError("Immich 分页响应重复第一页，无法安全探测总页数")
+            pages[page] = parsed
+        return bool(pages[page])
+
+    # A saved page number is only a starting point, never proof of a boundary.
+    start = hint if hint and 1 < hint <= PAGE_PROBE_LIMIT else 1
+    step = 1
+    if await occupied(start):
+        low = start
+        while True:
+            if low >= PAGE_PROBE_LIMIT:
+                raise RuntimeError(f"分页探测超过安全上限 {PAGE_PROBE_LIMIT}，请检查 Immich 分页响应")
+            high = min(PAGE_PROBE_LIMIT, low + step)
+            if not await occupied(high):
+                break
+            low = high
+            step *= 2
+    else:
+        high = start
+        while True:
+            low = max(1, high - step)
+            if await occupied(low):
+                break
+            high = low
+            step *= 2
+
+    while high - low > 1:
+        mid = (low + high) // 2
+        if await occupied(mid):
+            low = mid
+        else:
+            high = mid
+    return low
+
+
 async def fetch_random_assets(
     count: int,
     filter_mode: str = "all",
@@ -414,121 +462,37 @@ async def fetch_random_assets(
     previous_available = seen_repo.is_prev_ready()
 
     pages_cache: Dict[int, List[AssetItem]] = {}
-    parsed_first: Optional[List[AssetItem]] = None
-
     try:
+        lookup_start = time.monotonic()
+        recorded_total = seen_repo.get_total_pages_record()
         cache_entry = _page_cache.get(page_size)
-        cache_valid = False
-        last_page_cache: Optional[int] = None
-        if cache_entry and _is_cache_valid(cache_entry[2], PAGES_CACHE_TTL_SEC):
-            last_page_cache, cached_total_assets, _ = cache_entry
-            total_assets = cached_total_assets
-            cache_valid = True
-
-        if force_validate_pages:
-            cache_valid = False
-            last_page_cache = None
-
-        if not cache_valid:
-            first_items, total_count = await immich_client.search_assets(
-                page=1, size=page_size
-            )
-            parsed_first = [normalize_asset(item) for item in first_items]
+        if (not force_validate_pages and cache_entry
+                and _is_cache_valid(cache_entry[2], PAGES_CACHE_TTL_SEC)):
+            last_page, total_assets, _ = cache_entry
+        else:
+            first_items, total_count = await immich_client.search_assets(page=1, size=page_size)
+            pages_cache[1] = [
+                asset for item in first_items if (asset := normalize_asset(item)) is not None
+            ]
             del first_items
-            parsed_first = [p for p in parsed_first if p is not None]
-            pages_cache[1] = parsed_first
             if total_count is not None and total_count >= 0:
                 total_assets = total_count
-
-        async def detect_last_page() -> int:
-            nonlocal parsed_first
-            if parsed_first is None:
-                items, _ = await immich_client.search_assets(page=1, size=page_size)
-                parsed_first = [normalize_asset(item) for item in items]
-                parsed_first = [p for p in parsed_first if p is not None]
-                pages_cache[1] = parsed_first
-            if not parsed_first:
-                return 1
-            last_non_empty = 1
-            step = 1
-            upper_bound: Optional[int] = None
-            first_page_ids = tuple(item.id for item in parsed_first)
-            while upper_bound is None:
-                probe_page = max(2, last_non_empty + step)
-                if probe_page > PAGE_PROBE_LIMIT:
-                    raise RuntimeError(
-                        f"分页探测超过安全上限 {PAGE_PROBE_LIMIT}，请检查 Immich 分页响应"
-                    )
-                items, _ = await immich_client.search_assets(
-                    page=probe_page, size=page_size
-                )
-                parsed = [normalize_asset(item) for item in items]
-                parsed = [p for p in parsed if p is not None]
-                if parsed:
-                    if tuple(item.id for item in parsed) == first_page_ids:
-                        raise RuntimeError("Immich 分页响应重复第一页，无法安全探测总页数")
-                    last_non_empty = probe_page
-                    pages_cache[probe_page] = parsed
-                    step *= 2
-                else:
-                    upper_bound = probe_page
-            low = last_non_empty
-            high = upper_bound
-            while high - low > 1:
-                mid = (low + high) // 2
-                parsed_mid = pages_cache.get(mid)
-                if parsed_mid is None:
-                    items, _ = await immich_client.search_assets(page=mid, size=page_size)
-                    parsed_mid = [normalize_asset(it) for it in items]
-                    parsed_mid = [p for p in parsed_mid if p is not None]
-                    pages_cache[mid] = parsed_mid
-                if parsed_mid:
-                    low = mid
-                else:
-                    high = mid
-            return max(1, low)
-
-        pages_from_total = (
-            max(1, math.ceil(total_assets / page_size))
-            if total_assets is not None
-            else None
-        )
-
-        recorded_total = seen_repo.get_total_pages_record()
-        if recorded_total is not None and recorded_total < 1:
-            recorded_total = None
-
-        last_page: Optional[int] = None
-        if force_validate_pages:
-            last_page = await detect_last_page()
-        elif cache_valid and last_page_cache:
-            # A validated/detected page count is stronger evidence than a
-            # server total. Some Immich versions expose a per-page `count`
-            # that older clients may have cached as the total.
-            last_page = last_page_cache
-        elif pages_from_total:
-            # A library can shrink, but a reported total must not silently
-            # collapse a previously verified multi-page library. This path is
-            # especially important after deletes clear the in-memory cache.
-            # Probe the real tail before accepting any downward page change.
-            if recorded_total and pages_from_total < recorded_total:
-                last_page = await detect_last_page()
+            reported = max(1, math.ceil(total_assets / page_size)) if total_assets is not None else None
+            # Some servers report a per-page count. Never let it silently
+            # collapse a previously verified multi-page library.
+            if force_validate_pages or reported is None or (recorded_total and reported < recorded_total):
+                hint = recorded_total or reported
+                last_page = await probe_last_page(page_size, pages_cache, hint)
+                if reported != last_page:
+                    total_assets = None
             else:
-                last_page = pages_from_total
-        else:
-            last_page = await detect_last_page()
-
-        last_page = max(1, last_page or 1)
-        if total_assets is not None:
-            reported_pages = max(1, math.ceil(total_assets / page_size))
-            if reported_pages < last_page:
-                # The page probe found assets beyond the claimed total. Keep
-                # the verified page count and discard the contradictory total
-                # so it cannot poison the next cache cycle.
-                total_assets = None
+                last_page = reported
+        # Keep the existing sliding TTL during an active review session.
         _page_cache[page_size] = (last_page, total_assets, time.monotonic())
-
-        recorded_total = seen_repo.get_total_pages_record()
+        lookup_stats = (
+            f"page_requests={len(pages_cache)}, "
+            f"page_lookup_ms={round((time.monotonic() - lookup_start) * 1000)}"
+        )
         recorded_assets_raw = seen_repo.get_meta("total_assets")
         try:
             recorded_assets = int(recorded_assets_raw) if recorded_assets_raw is not None else None
@@ -569,7 +533,7 @@ async def fetch_random_assets(
                 pages_used=None,
                 total_pages_considered=last_page,
                 total_assets=total_assets,
-                stats_debug="scanned_pages=0",
+                stats_debug=f"scanned_pages=0, {lookup_stats}",
                 previous_available=previous_available,
                 is_previous=False,
                 round_count=count,
@@ -694,7 +658,7 @@ async def fetch_random_assets(
         elif len(selected) < count and selected:
             message = message or "符合当前过滤条件的图片不足，已返回全部可用图片。"
 
-        stats_debug = f"scanned_pages={len(pages_used)}"
+        stats_debug = f"scanned_pages={len(pages_used)}, {lookup_stats}"
 
     except HTTPException:
         raise
