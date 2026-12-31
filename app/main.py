@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from .album_index import AlbumIndex
 from .immich_client import ImmichClient
 from .models import SeenRepository
 from .schemas import (
@@ -67,7 +68,7 @@ FAV_ALBUM_NAME = "iCCollection"
 IMMICH_LOG_SIZE = get_env_int("IMMICH_LOG_SIZE", 50)
 IMMICH_MIN_INTERVAL_MS = get_env_int("IMMICH_MIN_INTERVAL_MS", 10)
 IMMICH_MAX_CONCURRENCY = get_env_int("IMMICH_MAX_CONCURRENCY", 10)
-ALBUM_CACHE_TTL_SEC = get_env_int("ALBUM_CACHE_TTL_SEC", 60)
+ALBUM_CACHE_TTL_SEC = get_env_int("ALBUM_CACHE_TTL_SEC", 300)
 ALBUM_ID_CACHE_TTL_SEC = get_env_int("ALBUM_ID_CACHE_TTL_SEC", 300)
 ALL_ALBUM_CACHE_TTL_SEC = get_env_int("ALL_ALBUM_CACHE_TTL_SEC", 60)
 PAGES_CACHE_TTL_SEC = get_env_int("PAGES_CACHE_TTL_SEC", 300)
@@ -176,23 +177,98 @@ async def get_album_id_cached(name: str, *, create_if_missing: bool = False) -> 
         _album_id_cache[name] = (album_id, time.monotonic())
     return album_id
 
-async def get_album_asset_ids_cached(name: str, reuse: bool = False) -> Set[str]:
-    entry = _album_asset_cache.get(name)
-    if entry and (reuse or _is_cache_valid(entry[1], ALBUM_CACHE_TTL_SEC)):
-        return set(entry[0])
-    album_id = await get_album_id_cached(name, create_if_missing=False)
-    if not album_id:
-        _album_asset_cache[name] = (set(), time.monotonic())
-        return set()
-    ids = set(await immich_client.list_album_asset_ids(album_id))
-    previous_ids = entry[0] if entry else None
+_slots = {SEEN_ALBUM_NAME: 0, FAV_ALBUM_NAME: 1}
+_index = AlbumIndex(ACTIVE_DB_PATH + ".albums.sqlite")
+_revision = dict.fromkeys(_slots, 0)
+_locks = {name: asyncio.Lock() for name in _slots}
+_workers = []
+_source = {}
+_activity = {name: asyncio.Event() for name in _slots}
+
+
+def publish_album(name, ids):
+    global _all_album_asset_cache
+    previous = _album_asset_cache.get(name)
     _album_asset_cache[name] = (ids, time.monotonic())
-    if previous_ids is not None and previous_ids != ids:
+    if previous is None or previous[0] != ids:
+        _all_album_asset_cache = None
         _deferred_pages.clear()
-        if name in {SEEN_ALBUM_NAME, FAV_ALBUM_NAME}:
-            seen_repo.clear_exhausted_pages("exclude-prescreen")
-        seen_repo.clear_exhausted_pages("exclude-albums")
-    return set(ids)
+        seen_repo.clear_exhausted_pages()
+
+
+async def refresh_album(name, background):
+    async with _locks[name]:
+        if not background and name in _album_asset_cache:
+            return True
+        revision = _revision[name]
+        slot = _slots[name]
+        if background:
+            album = await immich_client.find_album_by_name(name)
+        else:
+            album = await get_album_id_cached(name, create_if_missing=False)
+        if revision != _revision[name]:
+            return False
+        if album:
+            _album_id_cache[name] = (album, time.monotonic())
+        else:
+            _album_id_cache.pop(name, None)
+        if _source.get(name) != album:
+            _album_asset_cache.pop(name, None)
+            _source[name] = album
+        if album and name not in _album_asset_cache:
+            cached = _index.load(slot, album)
+            if cached is not None:
+                publish_album(name, cached)
+                if not background:
+                    return True
+        ids = set(await immich_client.list_album_asset_ids(album)) if album else set()
+        # A concurrent confirmed edit invalidates the entire paginated snapshot.
+        if revision != _revision[name]:
+            return False
+        old = _album_asset_cache.get(name)
+        if not old or old[0] != ids:
+            _index.replace(slot, album, ids)
+        publish_album(name, ids)
+        return True
+
+
+async def reconcile_album(name):
+    while True:
+        try:
+            complete = await refresh_album(name, True)
+            if complete:
+                # No repeated background downloads while the gallery is idle.
+                _activity[name].clear()
+                await asyncio.sleep(max(30, ALBUM_CACHE_TTL_SEC))
+                await _activity[name].wait()
+                continue
+            delay = 10
+        except Exception as exc:
+            logging.warning("Album reconciliation failed (%s), retrying", type(exc).__name__)
+            delay = 30
+        await asyncio.sleep(delay)
+
+
+async def get_album_asset_ids_cached(name: str, reuse: bool = False) -> Set[str]:
+    _activity[name].set()
+    while name not in _album_asset_cache:
+        await refresh_album(name, False)
+    return set(_album_asset_cache[name][0])
+
+
+def record_membership(name, ids, add):
+    _revision[name] += 1
+    _activity[name].set()
+    album = _album_id_cache.get(name, (None,))[0]
+    if album and name not in _album_asset_cache:
+        # An edit can precede the first filter request, even during warmup.
+        _index.update(_slots[name], album, ids, add)
+    elif album:
+        if _source.get(name) != album:
+            _index.replace(_slots[name], album, _album_asset_cache[name][0])
+            _source[name] = album
+        _index.update(_slots[name], album, ids, add)
+
 
 async def get_all_album_asset_ids_cached(reuse: bool = False) -> Set[str]:
     global _all_album_asset_cache
@@ -210,6 +286,7 @@ def cache_add_album_assets(name: str, ids: List[str]) -> None:
     global _all_album_asset_cache
     if not ids:
         return
+    record_membership(name, ids, True)
     entry = _album_asset_cache.get(name)
     if entry:
         entry[0].update(ids)
@@ -222,6 +299,7 @@ def cache_remove_album_assets(name: str, ids: List[str]) -> None:
     global _all_album_asset_cache
     if not ids:
         return
+    record_membership(name, ids, False)
     entry = _album_asset_cache.get(name)
     if entry:
         entry[0].difference_update(ids)
@@ -236,6 +314,8 @@ def cache_remove_album_assets(name: str, ids: List[str]) -> None:
 
 def clear_album_cache(name: str) -> None:
     global _all_album_asset_cache
+    _revision[name] += 1
+    _index.replace(_slots[name], None, ())
     _album_asset_cache.pop(name, None)
     _album_id_cache.pop(name, None)
     _all_album_asset_cache = None
@@ -245,7 +325,7 @@ def clear_album_cache(name: str) -> None:
     seen_repo.clear_exhausted_pages("exclude-albums")
 
 
-app = FastAPI(title="Immich Random Cleaner", version="0.7.42", docs_url=None, redoc_url=None)
+app = FastAPI(title="Immich Random Cleaner", version="0.7.43", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 _operation_lock = asyncio.Lock()
@@ -806,12 +886,22 @@ async def fetch_random_assets(
     )
 
 
+@app.on_event("startup")
+async def start_index():
+    if IMMICH_BASE_URL and IMMICH_API_KEY:
+        _workers.extend(asyncio.create_task(reconcile_album(name)) for name in _slots)
+
+
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
     if _tail_task and not _tail_task.done():
         _tail_task.cancel()
         await asyncio.gather(_tail_task, return_exceptions=True)
     await wait_for_actions()
+    for task in _workers:
+        task.cancel()
+    await asyncio.gather(*_workers, return_exceptions=True)
+    _workers.clear()
     await immich_client.close()
 
 
@@ -823,6 +913,7 @@ async def index(request: Request) -> HTMLResponse:
         {
             "request": request,
             "app_version": app.version,
+            "saved_pages": seen_repo.get_total_pages_record(),
             "grid_count": count,
             "max_grid_count": MAX_GRID_COUNT,
             "filter_mode": filter_mode,
@@ -847,6 +938,8 @@ async def api_random(
     target = count or default_count
     validate_count(target)
     seen_repo.set_ui_settings(target, filter_mode, current_theme)
+    for event in _activity.values():
+        event.set()
     if seen_repo.is_current_ready():
         snapshot = seen_repo.get_current_round()
         if snapshot:
@@ -972,24 +1065,15 @@ async def api_delete(payload: DeleteRequest) -> DeleteResponse:
         return DeleteResponse(success=True, deleted=0, failed=[], detail="空列表，无需删除")
     try:
         result = await immich_client.delete_assets(payload.ids)
-        deleted_count = len(payload.ids)
-        detail_text = None
-        if isinstance(result, dict) and "failedIds" in result:
-            failed_ids = result.get("failedIds") or []
-            deleted_count = deleted_count - len(failed_ids)
-            if deleted_count:
-                _page_cache.clear()
-                seen_repo.clear_exhausted_pages()
-            return DeleteResponse(
-                success=len(failed_ids) == 0,
-                deleted=deleted_count,
-                failed=failed_ids,
-                detail="部分删除失败" if failed_ids else None,
-            )
-        if deleted_count:
+        failed_ids = (result.get("failedIds") or []) if isinstance(result, dict) else []
+        removed = [i for i in payload.ids if i not in failed_ids]
+        if removed:
+            for name in _slots:
+                cache_remove_album_assets(name, removed)
             _page_cache.clear()
             seen_repo.clear_exhausted_pages()
-        return DeleteResponse(success=True, deleted=deleted_count, failed=[], detail=detail_text)
+        return DeleteResponse(success=not failed_ids, deleted=len(removed), failed=failed_ids,
+                              detail="部分删除失败" if failed_ids else None)
     except HTTPException:
         raise
     except Exception as exc:
@@ -1121,6 +1205,9 @@ async def api_next(payload: NextRequest, view: Optional[str] = None) -> NextResp
                     cache_add_album_assets(FAV_ALBUM_NAME, successful_ids)
                 if deleted:
                     seen_repo.incr_counter("deleted_count", deleted)
+                    removed = [i for i in payload.delete_ids if i not in failed_delete]
+                    for name in _slots:
+                        cache_remove_album_assets(name, removed)
                     # Page boundaries may shift. Retain hints, not hard exclusions.
                     for mode in ("exclude-prescreen", "exclude-albums"):
                         _deferred_pages.setdefault(mode, set()).update(
@@ -1188,6 +1275,7 @@ async def api_previous() -> RandomResponse:
             restored_count, failed_ids = await immich_client.restore_assets(restore_ids)
             if restored_count:
                 adjust_counter("deleted_count", -restored_count)
+                cache_add_album_assets(SEEN_ALBUM_NAME, [i for i in restore_ids if i not in (failed_ids or [])])
                 _deferred_pages.clear()
                 seen_repo.clear_exhausted_pages()
         except Exception:
@@ -1239,8 +1327,8 @@ async def api_reset_seen() -> dict:
     # Delete seen album (do not delete assets) and reset local counters
     try:
         await immich_client.delete_album_by_name(SEEN_ALBUM_NAME)
-    except Exception:
-        pass
+    except Exception as exc:
+        raise HTTPException(502, "重置已看相册失败") from exc
     clear_album_cache(SEEN_ALBUM_NAME)
     seen_repo.clear_current_round()
     seen_repo.clear_prev_round()

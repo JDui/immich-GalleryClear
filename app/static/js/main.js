@@ -877,7 +877,7 @@ async function saveUiSettings() {
 }
 
 async function loadRandom() {
-  updateStatus("加载中...", "加载中");
+  updateStatus(statusText.textContent.includes("加载中…") ? statusText.textContent : "加载中...", "加载中");
   const wipePromise = wipeOutGrid();
   try {
     const data = await fetchJSON(
@@ -894,6 +894,8 @@ async function loadRandom() {
     ];
     if (data.pages_used) {
       info.push(`页码 ${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
+    } else if (data.total_pages_considered) {
+      info.push("共 " + data.total_pages_considered + " 页");
     }
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);
@@ -924,6 +926,8 @@ async function refreshRound() {
     ];
     if (data.pages_used) {
       info.push(`页码 ${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
+    } else if (data.total_pages_considered) {
+      info.push("共 " + data.total_pages_considered + " 页");
     }
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);
@@ -982,6 +986,8 @@ async function nextStep() {
     ];
     if (data.pages_used) {
       info.push(`页码 ${(data.pages_used || []).join(",")} / ${data.total_pages_considered || "?"}`);
+    } else if (data.total_pages_considered) {
+      info.push("共 " + data.total_pages_considered + " 页");
     }
     if (data.message) info.push(data.message);
     updateRoundStatus(data, info);

@@ -90,7 +90,7 @@
         <span>下一轮</span><span class="mark-action">执行标记</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
       </button>
-      <div id="status-text" role="status">加载中…</div>
+      <div id="status-text" role="status">{% if saved_pages %}共 {{ saved_pages }} 页 · {% endif %}加载中…</div>
     </section>
   </div>
 

@@ -551,27 +551,32 @@ class ImmichClient:
 
     async def _search_album_asset_ids(self, album_id: str) -> List[str]:
         """Compatibility path for Immich versions that omit assets from album DTOs."""
-        page = 1
         page_size = 200
-        ids: List[str] = []
-        seen_ids = set()
+        ids = []
+        seen = set()
+        page = 1
         while page <= 1_048_576:
-            items, total = await self.search_assets(
-                page=page,
-                size=page_size,
-                album_ids=[album_id],
-            )
-            for item in items:
-                asset_id = item.get("id") or item.get("assetId")
-                if asset_id and str(asset_id) not in seen_ids:
-                    seen_ids.add(str(asset_id))
-                    ids.append(str(asset_id))
-            if not items or len(items) < page_size:
-                return ids
-            if total is not None and len(ids) >= total:
-                return ids
-            page += 1
-        raise RuntimeError(f"Album pagination exceeded safety limit for {album_id}")
+            # A single first request keeps small albums cheap. Limit speculative
+            # lookahead and consume in order, even when responses finish out of order.
+            width = 1 if page == 1 else min(4, self._max_concurrency)
+            results = await asyncio.gather(*(
+                self.search_assets(page=n, size=page_size, album_ids=[album_id])
+                for n in range(page, page + width)
+            ), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+                items, _ = result  # Immich may report the current page size as total.
+                for item in items:
+                    asset_id = item.get("id") or item.get("assetId")
+                    if not asset_id or asset_id in seen:
+                        raise RuntimeError("Album changed during pagination or invalid ID")
+                    seen.add(asset_id)
+                    ids.append(asset_id)
+                if len(items) < page_size:
+                    return ids
+                page += 1
+        raise RuntimeError("Album pagination exceeded safety limit")
 
     async def list_all_album_asset_ids(self) -> set[str]:
         albums = await self.list_albums()

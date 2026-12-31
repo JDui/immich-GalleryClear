@@ -4,6 +4,12 @@
 
 本工具不会硬删除原始文件。“删除”动作调用的是 Immich 的移入回收站接口，最终是否永久删除由 Immich 自身的回收站策略决定。
 
+## 已看和收藏索引
+
+应用启动时按相册 ID 复用数据库旁的 `random_cleaner.db.albums.sqlite`，并在后台与 Immich 核对。首次没有完整索引时会等待同步，分页每次最多并发 4 个请求。本应用发出的操作按 Immich 确认结果增量更新。外部修改在后台核对后生效，默认间隔 300 秒（`ALBUM_CACHE_TTL_SEC`，最短 30 秒），空闲时暂停重复扫描，有访问后恢复。核对失败保留上次成功结果并重试。
+
+索引只保存相册标识和二进制 UUID，主文件上限 16 MiB，事务日志在提交后删除。达到上限或无法写入时使用内存，重启后重新同步。索引可在服务停止后删除并重建。请保留原有的 `random_cleaner.db`，其中有轮次、设置和累计计数。
+
 ## 功能特性
 
 - 随机抽取 Immich 媒体，默认展示 6 张，可在页面中切换 1 / 3 / 4 / 6 / 9 / 12 / 25 张或自定义数量。
@@ -34,7 +40,7 @@ version: "3.8"
 
 services:
   immich-random-cleaner:
-    image: immich-random-cleaner:0.7.42
+    image: immich-random-cleaner:0.7.43
     container_name: immich-random-cleaner
     restart: unless-stopped
     ports:
@@ -70,19 +76,19 @@ http://你的服务器IP:8787/
 镜像采用多阶段构建。运行层保留 Python 3.11、应用依赖、时区、CA 证书和 SQLite，默认以 UID 1000 运行。运行层不含 Shell 和 pip，容器内诊断可直接调用 `python`。使用默认启动命令或直接运行 `uvicorn` 即可。
 
 ```bash
-docker build -t immich-random-cleaner:0.7.42 .
+docker build -t immich-random-cleaner:0.7.43 .
 ```
 
 如需导出镜像到其他机器：
 
 ```bash
-docker save immich-random-cleaner:0.7.42 -o immich-random-cleaner-0.7.42.tar
+docker save immich-random-cleaner:0.7.43 -o immich-random-cleaner-0.7.43.tar
 ```
 
 导入：
 
 ```bash
-docker load -i immich-random-cleaner-0.7.42.tar
+docker load -i immich-random-cleaner-0.7.43.tar
 ```
 
 本仓库也提供了示例文件 [docker-compose.example.jks.yml](./docker-compose.example.jks.yml)，可直接复制后修改。
